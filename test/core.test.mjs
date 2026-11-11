@@ -411,3 +411,16 @@ test('recovery refuses local edits and restores verified backup and baseline', a
   assert.equal(result.status, 'recovered'); assert.equal(await digestSkill(installed), baselineDigest); assert.equal((await list(options))[0].state, 'tracked');
   const events = (await readFile(path.join(stateDir, 'operations.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse); assert.equal(events.at(-1).phase, 'recovered');
 });
+
+test('discovery parses quoted and multiline YAML frontmatter and rejects malformed metadata', async t => {
+  const f = await fixture(t); const root = path.join(f.cwd, '.agents', 'skills');
+  const fixtures = {
+    quoted: '---\nname: "quoted-skill"\ndescription: "Use Bob\'s tools: safely"\n---\nBody\n',
+    multiline: '---\nname: multiline\ndescription: >-\n  A useful skill\n  with several words.\n---\nBody\n',
+    invalid: '---\nname: invalid\nname: duplicate\ndescription: no\n---\nBody\n',
+    alias: '---\nname: &x aliased\ndescription: *x\n---\nBody\n'
+  };
+  for (const [name, content] of Object.entries(fixtures)) { const dir = path.join(root, name); await mkdir(dir); await writeFile(path.join(dir, 'SKILL.md'), content); }
+  const found = await list(f.options); assert.deepEqual(found.map(item => item.name), ['multiline', 'quoted-skill']);
+  assert.equal(found[0].description, 'A useful skill with several words.'); assert.equal(found[1].description, "Use Bob's tools: safely");
+});

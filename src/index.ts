@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
+import { parseDocument } from 'yaml';
 import { loadConfig } from './config.js';
 import { defaultStateDir, readState } from './state.js';
 
@@ -69,12 +70,15 @@ export async function digestSkill(root: string): Promise<string> {
   return `sha256:${hash(JSON.stringify(files.map(f => [f.path, f.executable ? 'executable' : 'file', f.digest])))}`;
 }
 
-function metadata(text: string, fallback: string): { name: string; description?: string } | null {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|\s*$)/.exec(text);
-  if (!match) return null;
-  const name = /^name:\s*["']?([^\r\n"']+)["']?\s*$/m.exec(match[1] ?? '')?.[1]?.trim();
-  const description = /^description:\s*["']?([^\r\n"']+)["']?\s*$/m.exec(match[1] ?? '')?.[1]?.trim();
-  return name && description ? { name, description } : null;
+function metadata(text: string): { name: string; description: string } | null {
+  const match = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  if (!match || Buffer.byteLength(match[1] ?? '') > 65536) return null;
+  try {
+    const doc = parseDocument(match[1] ?? '', { uniqueKeys: true, prettyErrors: false });
+    if (doc.errors.length || doc.warnings.length) return null;
+    const parsed = z.object({ name: z.string().trim().min(1), description: z.string().trim().min(1) }).passthrough().safeParse(doc.toJS({ maxAliasCount: 0 }));
+    return parsed.success ? { name: parsed.data.name, description: parsed.data.description } : null;
+  } catch { return null; }
 }
 
 export async function list(options: ListOptions = {}): Promise<SkillInstallation[]> {
@@ -102,9 +106,15 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       const alias = path.join(root.dir, entry.name);
       let canonical: string;
       let text: string;
-      try { canonical = await fs.realpath(alias); text = await fs.readFile(path.join(canonical, 'SKILL.md'), 'utf8'); }
+      try {
+        canonical = await fs.realpath(alias);
+        const file = path.join(canonical, 'SKILL.md');
+        const stat = await fs.lstat(file);
+        if (!stat.isFile() || stat.size > 1_000_000) continue;
+        text = await fs.readFile(file, 'utf8');
+      }
       catch (e) { if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) continue; throw e; }
-      const data = metadata(text, entry.name);
+      const data = metadata(text);
       if (!data) continue;
       const existing = found.get(canonical);
       if (existing) { if (!existing.aliases.includes(alias)) existing.aliases.push(alias); if (!existing.agents.includes(root.agent)) existing.agents.push(root.agent); continue; }
