@@ -273,8 +273,10 @@ test('CLI dry run is read-only and explicit selection applies one update', async
   assert.equal(dryRun.status, 0, dryRun.stderr); assert.equal(JSON.parse(dryRun.stdout).data.dryRun, true); assert.equal(await digestSkill(installed), baselineDigest);
   await assert.rejects(readFile(path.join(env.XDG_STATE_HOME, 'update-skills', 'baselines.json')));
   const apply = spawnSync(process.execPath, [cli, 'update', '--project', '--only', 'one', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
-  assert.equal(apply.status, 0, apply.stderr); assert.equal(JSON.parse(apply.stdout).data.results[0].status, 'updated');
+  assert.equal(apply.status, 0, apply.stderr); const update = JSON.parse(apply.stdout).data; assert.equal(update.results[0].status, 'updated');
   assert.match(await readFile(path.join(installed, 'SKILL.md'), 'utf8'), /upstream/);
+  const recovery = spawnSync(process.execPath, [cli, 'recover', update.planId, update.results[0].skillId, '--project', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
+  assert.equal(recovery.status, 0, recovery.stderr); assert.equal(JSON.parse(recovery.stdout).data.status, 'recovered'); assert.equal(await digestSkill(installed), baselineDigest);
 });
 
 test('mode-only candidate changes produce SEC005 and retain executable mode', async t => {
@@ -390,4 +392,22 @@ test('different state roots cannot update the same installation concurrently', a
   try { await inBackend; await assert.rejects(applyPlanWithBackend(secondPlan, backend, secondOptions), /installation lock/); }
   finally { release(); }
   assert.equal((await first)[0].status, 'updated');
+});
+
+test('recovery refuses local edits and restores verified backup and baseline', async t => {
+  const { plan, applyPlanWithBackend, recover } = await import('../dist/index.js');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const content = skill('one', 'upstream'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), content); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one', 'original'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir }; const review = await plan(['one'], options);
+  const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply(_item, info) { await writeFile(path.join(info.canonicalPath, 'SKILL.md'), content); } };
+  assert.equal((await applyPlanWithBackend(review, backend, options))[0].status, 'updated');
+  await writeFile(path.join(installed, 'extra'), 'local edit');
+  await assert.rejects(recover(review.planId, review.items[0].skillId, options), /overwrite local edits/);
+  await rm(path.join(installed, 'extra')); const result = await recover(review.planId, review.items[0].skillId, options);
+  assert.equal(result.status, 'recovered'); assert.equal(await digestSkill(installed), baselineDigest); assert.equal((await list(options))[0].state, 'tracked');
+  const events = (await readFile(path.join(stateDir, 'operations.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse); assert.equal(events.at(-1).phase, 'recovered');
 });

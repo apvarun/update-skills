@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { list, digestSkill, type ListOptions, type SkillInstallation } from './index.js';
+import { acquireWriteLocks } from './locks.js';
 import { appendOperation, defaultStateDir, recordBaseline, type OperationEvent } from './state.js';
 import { plan, UpdatePlanSchema, type UpdatePlan, type UpdatePlanItem } from './plan.js';
 
@@ -44,23 +44,8 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
   }
   if (!available.length) return results;
   const root = path.resolve(stateDir);
-  await fs.mkdir(root, { recursive: true, mode: 0o700 });
-  const lock = path.join(root, 'write.lock');
-  try { await fs.mkdir(lock, { mode: 0o700 }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Another update session holds the write lock.'); throw error; }
-  const installationLocks: string[] = [];
+  const release = await acquireWriteLocks(root, available.map(({ skill }) => skill.canonicalPath));
   try {
-    // The per-installation lock is independent of the state directory, so two
-    // clients with different state roots still serialize writes to one path.
-    const paths = [...new Set(available.map(({ skill }) => skill.canonicalPath))].sort();
-    for (const installation of paths) {
-      const normalized = process.platform === 'win32' ? installation.toLowerCase() : installation;
-      const token = createHash('sha256').update(normalized).digest('hex').slice(0, 24);
-      const installLock = path.join(path.dirname(installation), `.update-skills-lock-${token}`);
-      try { await fs.mkdir(installLock, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Another update session holds the installation lock.'); throw error; }
-      installationLocks.push(installLock);
-    }
     // Re-run policy and resolve the branch inside the lock; a supplied plan cannot
     // turn an untracked, modified, or newly blocked installation into an update.
     const fresh = await plan(available.map(({ item }) => item.skillId), discovery);
@@ -113,8 +98,5 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
       results.push(result);
     }
     return results;
-  } finally {
-    for (const installationLock of installationLocks.reverse()) await fs.rmdir(installationLock).catch(() => {});
-    await fs.rmdir(lock).catch(() => {});
-  }
+  } finally { await release(); }
 }

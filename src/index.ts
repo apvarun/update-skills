@@ -215,3 +215,5 @@ export type { JsonReport } from './report.js';
 
 export { doctor } from './doctor.js';
 export type { DoctorReport } from './doctor.js';
+export { recover } from './recovery.js';
+export type { RecoveryResult } from './recovery.js';

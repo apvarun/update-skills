@@ -7,21 +7,31 @@ import { z } from 'zod';
 const Digest = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const StateSchema = z.object({ schemaVersion: z.literal(1), baselines: z.record(z.string(), z.object({ configuredDigest: Digest, installedDigest: Digest }).strict()) }).strict();
 type State = z.infer<typeof StateSchema>;
-export function defaultStateDir(home = os.homedir()): string {
-  return process.env.XDG_STATE_HOME ? path.join(process.env.XDG_STATE_HOME, 'update-skills') : process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'update-skills') : path.join(home, '.local', 'state', 'update-skills');
-}
-export async function readState(root: string): Promise<State> {
-  try { return StateSchema.parse(JSON.parse(await fs.readFile(path.join(root, 'baselines.json'), 'utf8'))); }
+async function readStateFile(file: string): Promise<State> {
+  try { return StateSchema.parse(JSON.parse(await fs.readFile(file, 'utf8'))); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { schemaVersion: 1, baselines: {} }; throw new Error('Update-skills baseline state is invalid or unreadable.'); }
 }
-/** Called while the update write lock is held. */
-export async function recordBaseline(root: string, skillId: string, configuredDigest: string, installedDigest: string): Promise<void> {
-  const state = await readState(root);
-  state.baselines[skillId] = { configuredDigest, installedDigest };
+async function writeState(root: string, state: State): Promise<void> {
   const data = JSON.stringify(StateSchema.parse(state), null, 2) + '\n';
   const temp = path.join(root, `.baselines-${randomUUID()}.tmp`);
   try { await fs.writeFile(temp, data, { flag: 'wx', mode: 0o600 }); await fs.rename(temp, path.join(root, 'baselines.json')); }
   finally { await fs.rm(temp, { force: true }).catch(() => {}); }
+}
+export function defaultStateDir(home = os.homedir()): string {
+  return process.env.XDG_STATE_HOME ? path.join(process.env.XDG_STATE_HOME, 'update-skills') : process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'update-skills') : path.join(home, '.local', 'state', 'update-skills');
+}
+export async function readState(root: string): Promise<State> { return readStateFile(path.join(root, 'baselines.json')); }
+/** Called while the update write lock is held. */
+export async function recordBaseline(root: string, skillId: string, configuredDigest: string, installedDigest: string): Promise<void> {
+  const state = await readState(root); state.baselines[skillId] = { configuredDigest, installedDigest }; await writeState(root, state);
+}
+export async function readSnapshotBaseline(snapshotFile: string, skillId: string): Promise<State['baselines'][string] | undefined> { return (await readStateFile(snapshotFile)).baselines[skillId]; }
+/** Restore only this installation's prior baseline, preserving unrelated updates. */
+export async function restoreBaseline(root: string, skillId: string, snapshotFile: string): Promise<void> {
+  const state = await readState(root); const previous = await readStateFile(snapshotFile);
+  if (previous.baselines[skillId]) state.baselines[skillId] = previous.baselines[skillId];
+  else delete state.baselines[skillId];
+  await writeState(root, state);
 }
 
 export interface OperationEvent {
@@ -29,7 +39,7 @@ export interface OperationEvent {
   operationId: string;
   skillId: string;
   timestamp: string;
-  phase: 'started' | 'updated' | 'rolled_back' | 'failed';
+  phase: 'started' | 'updated' | 'rolled_back' | 'failed' | 'recovered';
   canonicalPath: string;
   backupPath: string;
   beforeDigest: string;
@@ -42,4 +52,13 @@ export async function appendOperation(root: string, event: OperationEvent): Prom
   const handle = await fs.open(path.join(root, 'operations.jsonl'), flags, 0o600);
   try { await handle.writeFile(`${JSON.stringify(event)}\n`); await handle.sync(); }
   finally { await handle.close(); }
+}
+
+const EventSchema = z.object({ schemaVersion: z.literal(1), operationId: z.uuid(), skillId: z.string().regex(/^skill:[a-f0-9]{24}$/), timestamp: z.iso.datetime(), phase: z.enum(['started', 'updated', 'rolled_back', 'failed', 'recovered']), canonicalPath: z.string(), backupPath: z.string(), beforeDigest: Digest, candidateDigest: Digest }).strict();
+export async function readOperations(root: string): Promise<OperationEvent[]> {
+  const file = path.join(root, 'operations.jsonl');
+  const stat = await fs.stat(file); if (stat.size > 10_000_000) throw new Error('Operation log exceeds the recovery limit.');
+  const content = await fs.readFile(file, 'utf8');
+  try { return content.split('\n').filter(Boolean).map(line => EventSchema.parse(JSON.parse(line))); }
+  catch { throw new Error('Operation log is invalid or incomplete.'); }
 }

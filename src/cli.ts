@@ -3,6 +3,7 @@ import { Command, CommanderError } from 'commander';
 import { list, check, audit, dedupe, diffSkill, createClient, type ListOptions, type Severity } from './index.js';
 import { makeJsonReport } from './report.js';
 import { doctor } from './doctor.js';
+import { recover } from './recovery.js';
 import { z } from 'zod';
 
 const program = new Command();
@@ -98,6 +99,10 @@ common(program.command('update').description('Review and apply selected updates'
   if (results.some(result => result.status === 'failed' || result.status === 'rolled_back')) process.exitCode = 4;
   else if (results.some(result => result.status === 'blocked')) process.exitCode = 5;
   else if (unknown.length) process.exitCode = 3;
+});
+common(program.command('recover').argument('<operation-id>').argument('<skill-id>').description('Restore a verified retained backup')).action(async (operationId, skillId, o) => {
+  try { const result = await recover(operationId, skillId, opts(o)); print('recover', result, !!o.json); }
+  catch (error) { const message = error instanceof Error ? error.message : 'Recovery failed.'; print('recover', null, !!o.json, [message]); if (!o.json) console.error(message); process.exitCode = /changed|overwrite|later update/i.test(message) ? 5 : 4; }
 });
 common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--format <format>', 'unified', 'unified')).action(async (skill, o) => {
   if (o.format !== 'unified') throw new Error('Only unified diff format is supported.');
