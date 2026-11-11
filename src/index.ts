@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
+import { loadConfig } from './config.js';
 
 export const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low', 'info', 'unknown']);
 export type Severity = z.infer<typeof SeveritySchema>;
@@ -79,14 +80,15 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
   const opts = ListOptionsSchema.parse(options);
   const cwd = path.resolve(opts.cwd ?? process.cwd());
   const home = path.resolve(opts.home ?? os.homedir());
-  const project = opts.project ?? !opts.global;
-  const global = opts.global ?? !opts.project;
+  const config = await loadConfig({ cwd, home });
+  const project = opts.project ?? (opts.global ? false : config.discovery?.project ?? true);
+  const global = opts.global ?? (opts.project ? false : config.discovery?.global ?? true);
   const roots: { dir: string; agent: string; scope: 'project' | 'global' }[] = [];
   for (const agent of ['agents', 'claude', 'codex', 'cursor']) {
     if (project) roots.push({ dir: path.join(cwd, `.${agent}`, 'skills'), agent, scope: 'project' });
     if (global) roots.push({ dir: path.join(home, `.${agent}`, 'skills'), agent, scope: 'global' });
   }
-  for (const dir of opts.extraPaths ?? []) roots.push({ dir: path.resolve(cwd, dir), agent: 'custom', scope: 'project' });
+  for (const dir of opts.extraPaths ?? config.discovery?.extraPaths ?? []) roots.push({ dir: path.resolve(cwd, dir), agent: 'custom', scope: 'project' });
   const found = new Map<string, SkillInstallation>();
   for (const root of roots) {
     let entries;
@@ -106,7 +108,15 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       if (existing) { if (!existing.aliases.includes(alias)) existing.aliases.push(alias); if (!existing.agents.includes(root.agent)) existing.agents.push(root.agent); continue; }
       let digest = ''; let state: SkillState = 'untracked';
       try { digest = await digestSkill(canonical); } catch { state = 'unsupported'; }
-      found.set(canonical, { id: `skill:${hash(`${root.scope}\0${canonical}`).slice(0, 24)}`, ...data, canonicalPath: canonical, aliases: [alias], scope: root.scope, agents: [root.agent], source: { ...unknownSource }, installedDigest: digest, state });
+      const provenance = config.sources?.find(source => path.resolve(cwd, source.path) === canonical || path.resolve(cwd, source.path) === alias);
+      let source: SourceRef = { ...unknownSource };
+      let baselineDigest: string | undefined;
+      if (provenance) {
+        baselineDigest = provenance.baselineDigest;
+        source = { provider: provenance.uri.startsWith('https://github.com/') ? 'github' : 'git', uri: provenance.uri, ref: provenance.ref, commit: null, relativePath: provenance.relativePath };
+        if (state !== 'unsupported') state = digest === baselineDigest ? 'tracked' : 'modified';
+      }
+      found.set(canonical, { id: `skill:${hash(`${root.scope}\0${canonical}\0${source.uri ?? ''}\0${source.relativePath ?? ''}`).slice(0, 24)}`, ...data, canonicalPath: canonical, aliases: [alias], scope: root.scope, agents: [root.agent], source, installedDigest: digest, ...(baselineDigest ? { baselineDigest } : {}), state });
     }
   }
   return [...found.values()].map(s => ({ ...s, aliases: s.aliases.sort(compare), agents: s.agents.sort(compare) })).sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));
@@ -152,3 +162,5 @@ export async function dedupe(options: DedupeOptions = {}): Promise<DedupeReport>
 export function createClient(defaults: ListOptions = {}) {
   return { list: (options: ListOptions = {}) => list({ ...defaults, ...options }), check: (options: CheckOptions = {}) => check({ ...defaults, ...options }), audit: (options: AuditOptions = {}) => audit({ ...defaults, ...options }), dedupe: (options: DedupeOptions = {}) => dedupe({ ...defaults, ...options }) };
 }
+export { ConfigSchema, loadConfig } from './config.js';
+export type { Config, SourceConfig } from './config.js';

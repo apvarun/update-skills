@@ -47,3 +47,21 @@ test('CLI refuses noninteractive update and emits JSON envelope', async t => {
   assert.equal(result.status, 2); const report = JSON.parse(result.stdout); assert.equal(report.schemaVersion, 1); assert.equal(report.status, 'unknown'); assert.ok(report.errors.length);
   const inventory = JSON.parse(execFileSync(process.execPath, [cli, 'list', '--project', '--json'], { cwd: f.cwd, encoding: 'utf8' })); assert.equal(inventory.data.length, 1);
 });
+
+test('configuration precedence and validation', async t => {
+  const { loadConfig } = await import('../dist/config.js');
+  const f = await fixture(t); const xdg = path.join(f.root, 'config');
+  await mkdir(path.join(xdg, 'update-skills'), { recursive: true });
+  await writeFile(path.join(xdg, 'update-skills', 'config.json'), JSON.stringify({ schemaVersion: 1, network: { offline: false, timeoutMs: 9000 } }));
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, network: { offline: true } }));
+  const value = await loadConfig({ cwd: f.cwd, home: f.home, env: { XDG_CONFIG_HOME: xdg, UPDATE_SKILLS_OFFLINE: 'false' }, overrides: { schemaVersion: 1, network: { offline: true } } });
+  assert.equal(value.network.offline, true); assert.equal(value.network.timeoutMs, 9000);
+  await assert.rejects(loadConfig({ cwd: f.cwd, home: f.home, env: { XDG_CONFIG_HOME: xdg, UPDATE_SKILLS_OFFLINE: 'perhaps' } }), /must be/);
+});
+
+test('explicit provenance distinguishes clean and modified installations', async t => {
+  const f = await fixture(t); const a = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(a);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: 'https://github.com/example/repo.git', ref: 'main', relativePath: 'skills/one', baselineDigest }] }));
+  let [item] = await list(f.options); assert.equal(item.state, 'tracked'); assert.equal(item.source.relativePath, 'skills/one');
+  await writeFile(path.join(a, 'extra'), 'local change'); [item] = await list(f.options); assert.equal(item.state, 'modified');
+});
