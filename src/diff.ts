@@ -46,6 +46,7 @@ export async function diffSkill(idOrName: string, options: ListOptions & { stat?
     const binary = before.includes(0) || after.includes(0);
     changes.push({ ...change, isBinary: binary });
     if (stat || total > maxPatchBytes) continue;
+    if (change.beforeExecutable !== change.afterExecutable) patches.push(`Executable mode: ${change.path} ${change.beforeExecutable ? 'executable' : 'non-executable'} → ${change.afterExecutable ? 'executable' : 'non-executable'}\n`);
     if (binary) { patches.push(`Binary files differ: ${change.path}\n`); continue; }
     if (before.length > maxFileBytes || after.length > maxFileBytes) { patches.push(`Diff omitted (file too large): ${change.path}\n`); truncated = true; continue; }
     const patch = createTwoFilesPatch(`a/${change.path}`, `b/${change.path}`, redact(before.toString('utf8')), redact(after.toString('utf8')), '', '', { context: 3 });

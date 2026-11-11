@@ -35,9 +35,20 @@ export async function scanCandidate(skill: Awaited<ReturnType<typeof list>>[numb
     if (change.beforeDigest) {
       const old = await fs.readFile(path.join(skill.canonicalPath, ...change.path.split('/')));
       if (hash(old) !== change.beforeDigest) throw new Error('Installation changed during scan');
+      if (old.length > 1_000_000) throw new Error('Installed file exceeds scanning limit');
       for (const line of old.toString('utf8').split(/\r?\n/)) counts.set(line, (counts.get(line) ?? 0) + 1);
     }
     const lines = bytes.toString('utf8').split(/\r?\n/);
+    const hosts = (line: string) => [...line.matchAll(/https?:\/\/[^\s'"<>`)]+/gi)].flatMap(match => { try { return [new URL(match[0]).hostname.toLowerCase()]; } catch { return []; } });
+    const oldHosts = new Set([...counts.keys()].flatMap(hosts));
+    const reported = new Set<string>();
+    lines.forEach((line, index) => {
+      for (const host of hosts(line)) {
+        if (oldHosts.has(host) || reported.has(host)) continue;
+        reported.add(host);
+        findings.push({ id: `SEC010:${hash(`${skill.id}\0${change.path}\0${index}\0${host}`).slice(0, 12)}`, skillId: skill.id, severity: 'low', kind: 'static_rule', title: 'New network destination', explanation: 'A changed file references a new network host. Review the destination in context.', source: 'builtin', confidence: 'medium', introducedByUpdate: true, evidence: { file: change.path, line: index + 1, ruleId: 'SEC010' } });
+      }
+    });
     const existing = new Set<number>();
     lines.forEach((line, index) => { const count = counts.get(line) ?? 0; if (count) { existing.add(index); counts.set(line, count - 1); } });
     for (const finding of scanText(skill.id, change.path, bytes, true)) {
