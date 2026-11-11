@@ -369,3 +369,21 @@ test('doctor reports runtime, pinned backend, Git and broken discovery symlinks'
   assert.equal(report.backend.version, '1.8.1'); assert.equal(report.paths.find(item => item.path === broken).status, 'broken_symlink');
   assert.ok(report.errors.some(error => error.includes('broken_symlink')));
 });
+
+test('different state roots cannot update the same installation concurrently', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const content = skill('one', 'new'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), content); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const firstOptions = { ...f.options, stateDir: path.join(f.root, 'state-one') }; const secondOptions = { ...f.options, stateDir: path.join(f.root, 'state-two') };
+  const firstPlan = await plan(['one'], firstOptions); const secondPlan = await plan(['one'], secondOptions);
+  let release; const hold = new Promise(resolve => { release = resolve; }); let entered; const inBackend = new Promise(resolve => { entered = resolve; });
+  const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply(_item, info) { entered(); await hold; await writeFile(path.join(info.canonicalPath, 'SKILL.md'), content); } };
+  const first = applyPlanWithBackend(firstPlan, backend, firstOptions);
+  try { await inBackend; await assert.rejects(applyPlanWithBackend(secondPlan, backend, secondOptions), /installation lock/); }
+  finally { release(); }
+  assert.equal((await first)[0].status, 'updated');
+});
