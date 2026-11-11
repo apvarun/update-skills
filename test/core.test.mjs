@@ -476,3 +476,24 @@ test('updates do not leave a skills-managed project lockfile inconsistent', asyn
   assert.equal(review.items[0].decision, 'selected'); const result = await client.apply(review); assert.equal(result[0].status, 'blocked'); assert.match(result[0].error, /lockfile/);
   assert.equal(await digestSkill(installed), baselineDigest); assert.equal(await readFile(lockFile, 'utf8'), before); await assert.rejects(readFile(path.join(stateDir, 'operations.jsonl')));
 });
+
+test('global unmanaged skills can update while global skills-managed installs stay protected', async t => {
+  const { createClient } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
+  const globalDir = path.join(f.home, '.claude', 'skills', 'one'); await mkdir(globalDir, { recursive: true }); await writeFile(path.join(globalDir, 'SKILL.md'), skill('one', 'original'));
+  const baselineDigest = await digestSkill(globalDir); const config = { schemaVersion: 1, sources: [{ path: globalDir, uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] };
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
+  const options = { cwd: f.cwd, home: f.home, project: false, global: true, stateDir }; const client = createClient(options);
+  const review = await client.plan(['one']); const results = await client.apply(review);
+  assert.equal(results[0].status, 'updated', results[0].error); assert.match(await readFile(path.join(globalDir, 'SKILL.md'), 'utf8'), /candidate/); assert.equal((await client.list())[0].state, 'tracked');
+  // Install another global skill through the real pinned backend, which creates its own lock metadata.
+  const source = path.join(f.root, 'source'); await mkdir(source); await writeFile(path.join(source, 'SKILL.md'), skill('two', 'installed'));
+  const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_CONFIG_HOME: path.join(f.home, '.config'), XDG_CACHE_HOME: path.join(f.home, '.cache'), DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
+  const install = spawnSync(process.execPath, [path.resolve('node_modules/skills/bin/cli.mjs'), 'add', source, '--global', '--agent', 'claude-code', '--skill', 'two', '--copy', '--yes'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(install.status, 0, install.stderr);
+  await mkdir(path.join(repo, 'skills', 'two'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'changed')); git('add', '.'); git('commit', '-m', 'second');
+  const secondDir = path.join(f.home, '.claude', 'skills', 'two'); const secondDigest = await digestSkill(secondDir);
+  config.sources.push({ path: secondDir, uri: repo, ref: 'HEAD', relativePath: 'skills/two', baselineDigest: secondDigest }); await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
+  const blocked = await client.apply(await client.plan(['two'])); assert.equal(blocked[0].status, 'blocked'); assert.match(blocked[0].error, /global skills lockfile/); assert.equal(await digestSkill(secondDir), secondDigest);
+});

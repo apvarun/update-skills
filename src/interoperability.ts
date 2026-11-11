@@ -1,9 +1,16 @@
 import { promises as fs } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import type { SkillInstallation, SourceRef } from './index.js';
 
-const PublicEntry = z.object({ name: z.string(), path: z.string(), scope: z.literal('project'), source: z.string().optional() }).passthrough();
+const PublicEntry = z.object({ name: z.string(), path: z.string(), scope: z.enum(['project', 'global']), source: z.string().optional() }).passthrough();
+interface SourcesResult { sources: Map<string, SourceRef>; managedPaths: Set<string>; status: 'absent' | 'available' | 'unknown' }
+const empty = (status: SourcesResult['status']): SourcesResult => ({ sources: new Map(), managedPaths: new Set(), status });
 function sourceRef(value: string, cwd: string): SourceRef | null {
   if (path.isAbsolute(value) || value.startsWith('./') || value.startsWith('../')) return { provider: 'local', uri: path.resolve(cwd, value), ref: null, commit: null, relativePath: null };
   if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) return { provider: 'github', uri: `https://github.com/${value.replace(/\.git$/, '')}.git`, ref: null, commit: null, relativePath: null };
@@ -14,32 +21,47 @@ function sourceRef(value: string, cwd: string): SourceRef | null {
     return { provider: url.hostname.toLowerCase() === 'github.com' ? 'github' : 'git', uri: value, ref: null, commit: null, relativePath: null };
   } catch { return null; }
 }
-
+async function mapEntries(data: unknown, cwd: string, inventory: SkillInstallation[]): Promise<SourcesResult> {
+  const parsed = z.array(PublicEntry).safeParse(data); if (!parsed.success) return empty('unknown');
+  const result = empty('available'); const observations = new Map<string, SourceRef[]>();
+  for (const entry of parsed.data) {
+    if (entry.source === undefined) continue;
+    let canonical: string; try { canonical = await fs.realpath(entry.path); } catch { continue; }
+    const matches = inventory.filter(skill => skill.canonicalPath === canonical && skill.name === entry.name);
+    if (matches.length !== 1) continue;
+    // Even an unsupported or ambiguous source means the lock may own the path.
+    result.managedPaths.add(canonical);
+    if (inventory.filter(skill => skill.name === entry.name).length !== 1) continue;
+    const source = sourceRef(entry.source, cwd); if (!source) continue;
+    observations.set(canonical, [...(observations.get(canonical) ?? []), source]);
+  }
+  for (const [canonical, values] of observations) if (new Set(values.map(value => JSON.stringify(value))).size === 1) result.sources.set(canonical, values[0]!);
+  return result;
+}
 /** The pinned public skills SDK reports source strings, but not baseline or subtree. */
-export async function readSkillsSources(cwd: string, inventory: SkillInstallation[]): Promise<{ sources: Map<string, SourceRef>; status: 'absent' | 'available' | 'unknown' }> {
-  const sources = new Map<string, SourceRef>();
+export async function readSkillsSources(cwd: string, inventory: SkillInstallation[]): Promise<SourcesResult> {
   let lockPresent = false;
   try {
-    const lock = await fs.lstat(path.join(cwd, 'skills-lock.json'));
-    lockPresent = true;
-    if (!lock.isFile() || lock.size > 10_000_000) return { sources, status: 'unknown' };
-    const sdk = await import('skills');
-    if (sdk.version !== '1.8.1') return { sources, status: 'unknown' };
+    const lock = await fs.lstat(path.join(cwd, 'skills-lock.json')); lockPresent = true;
+    if (!lock.isFile() || lock.size > 10_000_000) return empty('unknown');
+    const sdk = await import('skills'); if (sdk.version !== '1.8.1') return empty('unknown');
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 5000);
     let listed; let warned = false;
     try { listed = await sdk.listSkills({ cwd, scope: 'project', signal: controller.signal, config: { telemetry: false }, onWarning: () => { warned = true; } }); }
     finally { clearTimeout(timer); }
-    const parsed = z.array(PublicEntry).safeParse(listed.skills); if (!parsed.success || warned) return { sources, status: 'unknown' };
-    const observations = new Map<string, SourceRef[]>();
-    for (const entry of parsed.data) {
-      if (!entry.source) continue;
-      const source = sourceRef(entry.source, cwd); if (!source) continue;
-      let canonical: string; try { canonical = await fs.realpath(entry.path); } catch { continue; }
-      const matches = inventory.filter(skill => skill.scope === 'project' && skill.canonicalPath === canonical && skill.name === entry.name);
-      if (matches.length !== 1 || inventory.filter(skill => skill.name === entry.name).length !== 1) continue;
-      observations.set(canonical, [...(observations.get(canonical) ?? []), source]);
-    }
-    for (const [canonical, values] of observations) if (new Set(values.map(value => JSON.stringify(value))).size === 1) sources.set(canonical, values[0]!);
-  } catch (error) { return { sources, status: !lockPresent && (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown' }; }
-  return { sources, status: 'available' };
+    return warned ? empty('unknown') : mapEntries(listed.skills, cwd, inventory);
+  } catch (error) { return empty(!lockPresent && (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown'); }
+}
+
+/** Query global inventory in a subprocess so an explicit home never reads another user's paths. */
+export async function readGlobalSkillsSources(home: string, cwd: string, inventory: SkillInstallation[]): Promise<SourcesResult> {
+  try {
+    const require = createRequire(import.meta.url); const sdkUrl = pathToFileURL(require.resolve('skills')).href;
+    const script = `const sdk = await import(process.argv[1]); let warned = false; if (sdk.version !== '1.8.1') throw new Error('version'); const result = await sdk.listSkills({cwd: process.argv[2], scope: 'global', config: {telemetry: false}, onWarning: () => { warned = true; }}); process.stdout.write(JSON.stringify({warned, skills: result.skills}));`;
+    const customHome = path.resolve(home) !== path.resolve(os.homedir());
+    const env = { ...process.env, HOME: home, USERPROFILE: home, DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1', ...(customHome ? { XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache') } : {}) };
+    const output = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, sdkUrl, cwd], { env, timeout: 5000, maxBuffer: 5_000_000 });
+    const parsed = z.object({ warned: z.boolean(), skills: z.unknown() }).parse(JSON.parse(output.stdout));
+    return parsed.warned ? empty('unknown') : mapEntries(parsed.skills, cwd, inventory);
+  } catch { return empty('unknown'); }
 }
