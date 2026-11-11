@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command, CommanderError } from 'commander';
-import { list, check, audit, dedupe, diffSkill, type ListOptions, type Severity } from './index.js';
+import { list, check, audit, dedupe, diffSkill, createClient, type ListOptions, type Severity } from './index.js';
 import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
 
@@ -35,9 +35,58 @@ common(program.command('doctor').description('Check local prerequisites')).actio
   let git = 'unavailable'; try { git = execFileSync('git', ['--version'], { encoding: 'utf8', timeout: 3000 }).trim(); } catch { /* unavailable */ }
   print('doctor', { node: process.version, git, backend: 'unsupported: compatibility has not been verified', scanner: 'builtin' }, !!o.json);
 });
-common(program.command('update').description('Update selected skills').option('--only <names>').option('--all').option('--yes').option('--dry-run')).action(o => {
-  const errors = [!process.stdin.isTTY && !o.only && !(o.all && o.yes) ? 'Non-interactive updates require --only or --all --yes.' : 'Updates are unavailable until provenance, backend compatibility, verification and recovery are implemented.'];
-  print('update', { results: [] }, !!o.json, errors); if (!o.json) console.error(errors[0]); process.exitCode = !process.stdin.isTTY && !o.only && !(o.all && o.yes) ? 2 : 6;
+common(program.command('update').description('Review and apply selected updates').option('--only <names>').option('--all').option('--yes').option('--dry-run')).action(async o => {
+  const interactive = !!process.stdin.isTTY && !o.json;
+  if (o.only && o.all) throw new Error('Choose either --only or --all.');
+  if (!interactive && !o.only && !(o.all && o.yes)) {
+    const errors = ['Non-interactive updates require --only or --all --yes.'];
+    print('update', { results: [] }, !!o.json, errors); if (!o.json) console.error(errors[0]); process.exitCode = 2; return;
+  }
+  const discovery = opts(o); const inventory = await list(discovery); const checked = await check(discovery);
+  let ids: string[];
+  if (o.only) {
+    ids = o.only.split(',').map((name: string) => name.trim()).filter(Boolean);
+    if (!ids.length) throw new Error('--only requires at least one skill name or ID.');
+  } else if (o.all) {
+    if (!o.yes && !interactive) throw new Error('--all requires --yes in non-interactive mode.');
+    ids = checked.skills.filter(skill => skill.status === 'update_available').map(skill => skill.skillId);
+  } else {
+    const available = inventory.filter(skill => checked.skills.some(candidate => candidate.skillId === skill.id && candidate.status === 'update_available'));
+    if (!available.length) { print('update', { results: [], message: 'No resolvable updates available.' }, !!o.json); return; }
+    console.log('Available updates:');
+    available.forEach((skill, index) => console.log(`${index + 1}. ${skill.name} (${skill.id}) — ${skill.state}`));
+    const { createInterface } = await import('node:readline/promises');
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    let answer: string;
+    try { answer = await prompt.question('Select numbers separated by commas (empty to cancel): '); } finally { prompt.close(); }
+    if (!answer.trim()) { console.log('No updates selected.'); return; }
+    const indices = answer.split(',').map(value => Number(value.trim()));
+    if (indices.some(index => !Number.isInteger(index) || index < 1 || index > available.length) || new Set(indices).size !== indices.length) throw new Error('Invalid or duplicate selection.');
+    ids = indices.map(index => available[index - 1]!.id);
+  }
+  const unknown = o.all ? checked.skills.filter(skill => skill.status === 'unknown').map(skill => `${skill.skillId}: ${skill.reason ?? 'Source resolution failed.'}`) : [];
+  if (!ids.length) { print('update', { results: [], message: 'No resolvable updates available.' }, !!o.json, unknown); if (unknown.length) process.exitCode = 3; return; }
+  const client = createClient(discovery); const review = await client.plan(ids);
+  const details = review.items.map(item => {
+    const skill = inventory.find(value => value.id === item.skillId);
+    const candidate = checked.skills.find(value => value.skillId === item.skillId && value.candidateCommit === item.source.commit && value.candidateDigest === item.candidateDigest);
+    return { ...item, name: skill?.name, path: skill?.canonicalPath, changedFiles: candidate?.changedFiles ?? [], warnings: review.findings.filter(finding => finding.skillId === item.skillId) };
+  });
+  if (o.dryRun) { const errors = [...unknown, ...review.items.filter(item => item.decision === 'blocked').map(item => `${item.skillId}: ${item.reasons.join(' ')}`)]; print('update', { dryRun: true, plan: review, details }, !!o.json, errors); if (review.items.some(item => item.decision === 'blocked')) process.exitCode = 5; else if (unknown.length) process.exitCode = 3; return; }
+  if (interactive && !o.yes) {
+    console.log(JSON.stringify({ planId: review.planId, details, backup: 'Backups are retained in local update-skills state; recovery is best effort.' }, null, 2));
+    const { createInterface } = await import('node:readline/promises');
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    let answer: string;
+    try { answer = await prompt.question('Apply selected updates? Type yes to confirm: '); } finally { prompt.close(); }
+    if (answer.trim().toLowerCase() !== 'yes') { console.log('Update cancelled.'); return; }
+  }
+  const results = await client.apply(review);
+  const errors = [...unknown, ...results.filter(result => result.status === 'failed' || result.status === 'rolled_back' || result.status === 'blocked').map(result => `${result.skillId}: ${result.error ?? result.status}`)];
+  print('update', { planId: review.planId, results }, !!o.json, errors);
+  if (results.some(result => result.status === 'failed' || result.status === 'rolled_back')) process.exitCode = 4;
+  else if (results.some(result => result.status === 'blocked')) process.exitCode = 5;
+  else if (unknown.length) process.exitCode = 3;
 });
 common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--format <format>', 'unified', 'unified')).action(async (skill, o) => {
   if (o.format !== 'unified') throw new Error('Only unified diff format is supported.');

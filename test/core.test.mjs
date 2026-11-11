@@ -254,3 +254,21 @@ test('SDK applies only two selected candidates and records both baselines', asyn
   }
   assert.ok((await client.list()).every(item => item.state === 'tracked'));
 });
+
+test('CLI dry run is read-only and explicit selection applies one update', async t => {
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'upstream'));
+  git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one', 'original'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_STATE_HOME: path.join(f.root, 'state'), XDG_CONFIG_HOME: path.join(f.root, 'config') };
+  const cli = path.resolve('dist/cli.js');
+  const dryRun = spawnSync(process.execPath, [cli, 'update', '--project', '--only', 'one', '--dry-run', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
+  assert.equal(dryRun.status, 0, dryRun.stderr); assert.equal(JSON.parse(dryRun.stdout).data.dryRun, true); assert.equal(await digestSkill(installed), baselineDigest);
+  await assert.rejects(readFile(path.join(env.XDG_STATE_HOME, 'update-skills', 'baselines.json')));
+  const apply = spawnSync(process.execPath, [cli, 'update', '--project', '--only', 'one', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
+  assert.equal(apply.status, 0, apply.stderr); assert.equal(JSON.parse(apply.stdout).data.results[0].status, 'updated');
+  assert.match(await readFile(path.join(installed, 'SKILL.md'), 'utf8'), /upstream/);
+});
