@@ -450,3 +450,14 @@ test('candidate symlinks produce SEC008 evidence and block update', async t => {
   const report = await client.audit({ changed: true }); assert.equal(report.scannerStatus, 'unknown'); assert.equal(report.findings[0].evidence.ruleId, 'SEC008');
   assert.equal((await client.apply(review))[0].status, 'blocked'); assert.equal(await digestSkill(installed), baselineDigest);
 });
+
+test('pinned skills public inventory reveals source without inventing a baseline', async t => {
+  const f = await fixture(t); const source = path.join(f.root, 'source'); await mkdir(source); await writeFile(path.join(source, 'SKILL.md'), skill('one', 'local source'));
+  const backendCli = path.resolve('node_modules/skills/bin/cli.mjs');
+  const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_CONFIG_HOME: path.join(f.root, 'config'), XDG_CACHE_HOME: path.join(f.root, 'cache'), DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
+  const install = spawnSync(process.execPath, [backendCli, 'add', source, '--agent', 'claude-code', '--skill', 'one', '--copy', '--yes'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(install.status, 0, install.stderr);
+  const lockFile = path.join(f.cwd, 'skills-lock.json'); const before = await readFile(lockFile, 'utf8');
+  const inventory = await list(f.options); assert.equal(inventory.length, 1); assert.equal(inventory[0].source.provider, 'local'); assert.equal(inventory[0].source.uri, source);
+  assert.equal(inventory[0].source.ref, null); assert.equal(inventory[0].source.relativePath, null); assert.equal(inventory[0].state, 'untracked');
+  const checked = await check(f.options); assert.equal(checked.skills[0].status, 'unknown'); assert.equal(await readFile(lockFile, 'utf8'), before);
+});

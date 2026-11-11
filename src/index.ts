@@ -134,7 +134,18 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       found.set(canonical, { id, ...data, canonicalPath: canonical, aliases: [alias], scope: root.scope, agents: [root.agent], source, installedDigest: digest, ...(baselineDigest ? { baselineDigest } : {}), state });
     }
   }
-  return [...found.values()].map(s => ({ ...s, aliases: s.aliases.sort(compare), agents: s.agents.sort(compare) })).sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));
+  const inventory = [...found.values()];
+  if (project && inventory.some(skill => skill.state === 'untracked' && skill.source.uri === null)) {
+    const external = await (await import('./interoperability.js')).readSkillsSources(cwd, inventory);
+    for (const skill of inventory) {
+      const source = external.get(skill.canonicalPath);
+      if (source && skill.state === 'untracked' && skill.source.uri === null) {
+        skill.source = source;
+        skill.id = `skill:${hash(`${skill.scope}\0${skill.canonicalPath}\0${source.uri ?? ''}\0${source.relativePath ?? ''}`).slice(0, 24)}`;
+      }
+    }
+  }
+  return inventory.map(s => ({ ...s, aliases: s.aliases.sort(compare), agents: s.agents.sort(compare) })).sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));
 }
 
 export async function check(options: CheckOptions = {}): Promise<CheckReport> {
