@@ -22,9 +22,9 @@ export const AuditOptionsSchema = ListOptionsSchema.extend({ scanner: z.enum(['b
 export type AuditOptions = z.infer<typeof AuditOptionsSchema>;
 export const DedupeOptionsSchema = ListOptionsSchema.extend({ exact: z.boolean().optional(), similar: z.boolean().optional() });
 export type DedupeOptions = z.infer<typeof DedupeOptionsSchema>;
-export const FindingSchema = z.object({ id: z.string(), skillId: z.string(), severity: SeveritySchema, kind: z.literal('static_rule'), title: z.string(), explanation: z.string(), source: z.string(), confidence: z.enum(['high', 'medium', 'low']), introducedByUpdate: z.boolean().nullable(), evidence: z.object({ file: z.string(), line: z.number(), ruleId: z.string() }).optional() });
+export const FindingSchema = z.object({ id: z.string(), skillId: z.string(), severity: SeveritySchema, kind: z.literal('static_rule'), title: z.string(), explanation: z.string(), source: z.string(), confidence: z.enum(['high', 'medium', 'low']), introducedByUpdate: z.boolean().nullable(), evidence: z.object({ file: z.string(), line: z.number().optional(), ruleId: z.string() }).optional() });
 export type SecurityFinding = z.infer<typeof FindingSchema>;
-export const CheckReportSchema = z.object({ skills: z.array(z.object({ skillId: z.string(), status: z.enum(['unknown', 'update_available', 'up_to_date', 'unsupported']), updateAvailable: z.boolean().nullable(), reason: z.string().optional(), candidateDigest: z.string().optional(), candidateCommit: z.string().optional(), changedFiles: z.array(z.object({ path: z.string(), type: z.enum(['added', 'modified', 'deleted']), beforeDigest: z.string().optional(), afterDigest: z.string().optional(), isBinary: z.boolean() })).optional() })), errors: z.array(z.string()) });
+export const CheckReportSchema = z.object({ skills: z.array(z.object({ skillId: z.string(), status: z.enum(['unknown', 'update_available', 'up_to_date', 'unsupported']), updateAvailable: z.boolean().nullable(), reason: z.string().optional(), candidateDigest: z.string().optional(), candidateCommit: z.string().optional(), changedFiles: z.array(z.object({ path: z.string(), type: z.enum(['added', 'modified', 'deleted']), beforeDigest: z.string().optional(), afterDigest: z.string().optional(), isBinary: z.boolean(), beforeExecutable: z.boolean().optional(), afterExecutable: z.boolean().optional() })).optional() })), errors: z.array(z.string()) });
 export type CheckReport = z.infer<typeof CheckReportSchema>;
 export const AuditReportSchema = z.object({ findings: z.array(FindingSchema), errors: z.array(z.string()), scannerStatus: z.enum(['complete', 'unknown']) });
 export type AuditReport = z.infer<typeof AuditReportSchema>;
@@ -36,8 +36,8 @@ const hash = (value: string | Buffer) => createHash('sha256').update(value).dige
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
 /** Hash regular files only. Symlinks and case-insensitive collisions are rejected. */
-export async function manifest(root: string): Promise<{ path: string; digest: string; size: number }[]> {
-  const files: { path: string; digest: string; size: number }[] = [];
+export async function manifest(root: string): Promise<{ path: string; digest: string; size: number; executable: boolean }[]> {
+  const files: { path: string; digest: string; size: number; executable: boolean }[] = [];
   const names = new Set<string>();
   let total = 0;
   async function walk(dir: string, prefix: string): Promise<void> {
@@ -57,7 +57,7 @@ export async function manifest(root: string): Promise<{ path: string; digest: st
         total += stat.size;
         if (stat.size > 10_000_000 || total > 50_000_000 || files.length >= 5000) throw new Error('Skill exceeds inspection limits');
         const bytes = await fs.readFile(full);
-        files.push({ path: rel, digest: hash(bytes), size: bytes.length });
+        files.push({ path: rel, digest: hash(bytes), size: bytes.length, executable: process.platform !== 'win32' && (stat.mode & 0o111) !== 0 });
       } else throw new Error(`Unsupported file type: ${rel}`);
     }
   }
@@ -66,7 +66,7 @@ export async function manifest(root: string): Promise<{ path: string; digest: st
 }
 export async function digestSkill(root: string): Promise<string> {
   const files = await manifest(root);
-  return `sha256:${hash(JSON.stringify(files.map(f => [f.path, 'file', f.digest])))}`;
+  return `sha256:${hash(JSON.stringify(files.map(f => [f.path, f.executable ? 'executable' : 'file', f.digest])))}`;
 }
 
 function metadata(text: string, fallback: string): { name: string; description?: string } | null {
@@ -148,6 +148,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
 }
 
 const rules = [
+  { id: 'SEC001', severity: 'high' as const, confidence: 'high' as const, title: 'Possible credential exfiltration via HTTP', pattern: /\bcurl\b(?=.*(?:--data(?:-raw|-urlencode)?|-d)\s+[^\n]*(?:\$\{?(?:[A-Z_]*(?:TOKEN|SECRET|PASSWORD|API_KEY))[A-Z_]*\}?))(?=.*https?:\/\/)/i },
   { id: 'SEC001', severity: 'high' as const, title: 'Possible credential exfiltration', pattern: /(?:send|upload|post|exfiltrate).{0,100}(?:credentials?|secrets?|api[_ -]?keys?|tokens?)/i },
   { id: 'SEC002', severity: 'high' as const, title: 'Remote shell execution', pattern: /\b(?:curl|wget)\b.{0,150}\|\s*(?:ba)?sh\b/i },
   { id: 'SEC003', severity: 'medium' as const, title: 'Security checks disabled', pattern: /\b(?:disable|bypass|turn off)\b.{0,80}\b(?:security|authentication|verification|firewall)\b/i },
@@ -158,7 +159,7 @@ export function scanText(skillId: string, file: string, bytes: Buffer, introduce
   if (bytes.includes(0)) return [];
   const findings: SecurityFinding[] = [];
   const lines = bytes.toString('utf8').split(/\r?\n/);
-  for (const [index, line] of lines.entries()) for (const rule of rules) if (rule.pattern.test(line)) findings.push({ id: `${rule.id}:${hash(`${skillId}\0${file}\0${index}`).slice(0, 12)}`, skillId, severity: rule.severity, kind: 'static_rule', title: rule.title, explanation: 'Heuristic match; inspect the referenced line in context. This is not a confirmed vulnerability.', source: 'builtin', confidence: 'low', introducedByUpdate, evidence: { file, line: index + 1, ruleId: rule.id } });
+  for (const [index, line] of lines.entries()) for (const rule of rules) if (rule.pattern.test(line)) findings.push({ id: `${rule.id}:${hash(`${skillId}\0${file}\0${index}`).slice(0, 12)}`, skillId, severity: rule.severity, kind: 'static_rule', title: rule.title, explanation: 'Heuristic match; inspect the referenced line in context. This is not a confirmed vulnerability.', source: 'builtin', confidence: ('confidence' in rule ? rule.confidence : undefined) ?? 'low', introducedByUpdate, evidence: { file, line: index + 1, ruleId: rule.id } });
   return findings;
 }
 export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
@@ -172,28 +173,7 @@ export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
     try {
       if (changed) {
         const candidate = await resolveCandidate(skill, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
-        for (const change of candidate.changedFiles) {
-          const bytes = candidate.files.get(change.path);
-          if (!bytes) continue;
-          if (bytes.length > 1_000_000) { errors.push(`File too large to scan in ${skill.id}`); continue; }
-          const oldLines = new Map<string, number>();
-          if (change.beforeDigest) {
-            const old = await fs.readFile(path.join(skill.canonicalPath, ...change.path.split('/')));
-            if (hash(old) !== change.beforeDigest) throw new Error('Installed file changed during scan');
-            for (const line of old.toString('utf8').split(/\r?\n/)) oldLines.set(line, (oldLines.get(line) ?? 0) + 1);
-          }
-          const lines = bytes.toString('utf8').split(/\r?\n/);
-          const existingLines = new Set<number>();
-          lines.forEach((line, index) => {
-            const remaining = oldLines.get(line) ?? 0;
-            if (remaining > 0) { existingLines.add(index); oldLines.set(line, remaining - 1); }
-          });
-          for (const finding of scanText(skill.id, change.path, bytes, true)) {
-            const line = finding.evidence?.line;
-            finding.introducedByUpdate = line === undefined ? null : !existingLines.has(line - 1);
-            findings.push(finding);
-          }
-        }
+        findings.push(...await (await import('./plan.js')).scanCandidate(skill, candidate));
       } else {
         for (const file of await manifest(skill.canonicalPath)) {
           if (file.size > 1_000_000) { errors.push(`File too large to scan in ${skill.id}`); continue; }

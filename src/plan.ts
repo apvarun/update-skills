@@ -20,9 +20,14 @@ function deepFreeze<T>(value: T): T {
 }
 
 /** Inspect precisely the candidate represented by the supplied immutable commit. */
-async function scanCandidate(skill: Awaited<ReturnType<typeof list>>[number], candidate: ResolvedCandidate): Promise<SecurityFinding[]> {
+export async function scanCandidate(skill: Awaited<ReturnType<typeof list>>[number], candidate: ResolvedCandidate): Promise<SecurityFinding[]> {
   const findings: SecurityFinding[] = [];
   for (const change of candidate.changedFiles) {
+    if (change.afterExecutable && !change.beforeExecutable) findings.push({
+      id: `SEC005:${hash(`${skill.id}\0${change.path}`).slice(0, 12)}`, skillId: skill.id, severity: 'medium', kind: 'static_rule',
+      title: 'New executable file', explanation: 'A file was added or changed to executable. Review its purpose and contents.',
+      source: 'builtin', confidence: 'high', introducedByUpdate: true, evidence: { file: change.path, ruleId: 'SEC005' }
+    });
     const bytes = candidate.files.get(change.path);
     if (!bytes) continue;
     if (bytes.length > 1_000_000) throw new Error('Candidate file exceeds scanning limit');

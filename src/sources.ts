@@ -7,7 +7,7 @@ import { manifest, type SkillInstallation } from './index.js';
 const exec = promisify(execFile);
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-export interface FileChange { path: string; type: 'added' | 'modified' | 'deleted'; beforeDigest?: string; afterDigest?: string; isBinary: boolean }
+export interface FileChange { path: string; type: 'added' | 'modified' | 'deleted'; beforeDigest?: string; afterDigest?: string; isBinary: boolean; beforeExecutable?: boolean; afterExecutable?: boolean }
 export interface ResolvedCandidate { skillId: string; commit: string; candidateDigest: string; changedFiles: FileChange[]; files: Map<string, Buffer>; executableFiles: string[] }
 
 /** Resolve a local Git repository using only immutable objects; no checkout or scripts. */
@@ -27,7 +27,7 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
   const tree = (await git(['ls-tree', '-rz', '--full-tree', commit, '--', relativePath], 5_000_000)).toString('utf8');
   const entries = tree.split('\0').filter(Boolean);
   if (entries.length > 5000) throw new Error('Candidate exceeds file count limit');
-  const files = new Map<string, Buffer>(); const executableFiles: string[] = []; const folded = new Set<string>(); let total = 0;
+  const files = new Map<string, Buffer>(); const executableFiles: string[] = []; const folded = new Map<string, string>(); let total = 0;
   for (const entry of entries) {
     const match = /^(\d+) (\w+) ([a-f0-9]+)\t([\s\S]+)$/.exec(entry);
     if (!match || match[2] !== 'blob' || !['100644', '100755'].includes(match[1] ?? '')) throw new Error('Unsupported Git tree entry');
@@ -36,21 +36,31 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
     const name = sourcePath.slice(relativePath.length + 1);
     if (!name || name.split('/').some(p => !p || p === '.' || p === '..' || p === '.git' || p.includes('\\'))) throw new Error('Unsafe candidate path');
     if (name.split('/').some(part => ['.git', '.hg', '.svn', 'node_modules', '.cache'].includes(part))) continue;
-    const normalized = name.normalize('NFC').toLowerCase(); if (folded.has(normalized)) throw new Error('Candidate path collision'); folded.add(normalized);
+    const parts = name.split('/');
+    for (let index = 0; index < parts.length; index++) {
+      const part = parts[index]!;
+      if (/[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) throw new Error('Candidate contains a non-portable path');
+      const prefix = parts.slice(0, index + 1).join('/');
+      const normalized = prefix.normalize('NFC').toLowerCase();
+      const previous = folded.get(normalized);
+      if (previous && previous !== prefix) throw new Error('Candidate path collision');
+      folded.set(normalized, prefix);
+    }
     const data = await git(['cat-file', 'blob', match[3] ?? ''], 10_000_001);
     total += data.length; if (data.length > 10_000_000 || total > 50_000_000) throw new Error('Candidate exceeds size limit');
     files.set(name, data);
     if (match[1] === '100755') executableFiles.push(name);
   }
   if (!files.has('SKILL.md')) throw new Error('Candidate is missing SKILL.md');
-  const candidateEntries = [...files].sort(([a], [b]) => cmp(a, b)).map(([name, data]) => [name, 'file', sha(data)]);
+  const candidateEntries = [...files].sort(([a], [b]) => cmp(a, b)).map(([name, data]) => [name, executableFiles.includes(name) ? 'executable' : 'file', sha(data)]);
   const candidateDigest = `sha256:${sha(JSON.stringify(candidateEntries))}`;
-  const installed = new Map((await manifest(skill.canonicalPath)).map(f => [f.path, f.digest]));
+  const installed = new Map((await manifest(skill.canonicalPath)).map(f => [f.path, f]));
   const changedFiles: FileChange[] = [];
   for (const name of [...new Set([...installed.keys(), ...files.keys()])].sort(cmp)) {
-    const before = installed.get(name); const data = files.get(name); const after = data ? sha(data) : undefined;
-    if (before === after) continue;
-    changedFiles.push({ path: name, type: before ? after ? 'modified' : 'deleted' : 'added', ...(before ? { beforeDigest: before } : {}), ...(after ? { afterDigest: after } : {}), isBinary: data?.includes(0) ?? false });
+    const prior = installed.get(name); const before = prior?.digest; const data = files.get(name); const after = data ? sha(data) : undefined;
+    const afterExecutable = data ? executableFiles.includes(name) : undefined;
+    if (before === after && prior?.executable === afterExecutable) continue;
+    changedFiles.push({ path: name, type: before ? after ? 'modified' : 'deleted' : 'added', ...(before ? { beforeDigest: before, beforeExecutable: prior?.executable } : {}), ...(after ? { afterDigest: after, afterExecutable } : {}), isBinary: data?.includes(0) ?? false });
   }
   return { skillId: skill.id, commit, candidateDigest, changedFiles, files, executableFiles };
 }

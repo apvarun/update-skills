@@ -37,7 +37,9 @@ export async function stageWithSkills(skill: SkillInstallation, candidate: Resol
       if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) throw new Error('Unsafe candidate path');
       const destination = path.join(source, ...parts);
       await fs.mkdir(path.dirname(destination), { recursive: true });
-      await fs.writeFile(destination, content, { flag: 'wx' });
+      const executable = candidate.executableFiles.includes(name);
+      await fs.writeFile(destination, content, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
+      if (executable && process.platform !== 'win32') await fs.chmod(destination, 0o755);
     }
     await exec(process.execPath, [cli, 'add', source, '--agent', 'claude-code', '--skill', skill.name, '--copy', '--yes', '--json'], {
       cwd: project, timeout: 30000, maxBuffer: 1_000_000,
@@ -65,10 +67,7 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
         const config = await loadConfig({ cwd: options.cwd, home: options.home });
         const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
         if (candidate.commit !== item.source.commit || candidate.candidateDigest !== item.candidateDigest) return { supported: false, reason: 'The approved candidate is unavailable or changed.' };
-        if (candidate.executableFiles.length) return { supported: false, reason: 'Executable candidates are not yet supported.' };
-        if (process.platform !== 'win32') for (const file of await manifest(skill.canonicalPath)) {
-          if (((await fs.stat(path.join(skill.canonicalPath, ...file.path.split('/')))).mode & 0o111) !== 0) return { supported: false, reason: 'Executable files are not yet supported by the backend.' };
-        }
+        if (process.platform === 'win32' && candidate.executableFiles.length) return { supported: false, reason: 'Executable candidate modes cannot be verified on Windows.' };
         return { supported: true };
       } catch { return { supported: false, reason: 'The pinned skills backend is unavailable or incompatible.' }; }
     },
@@ -79,7 +78,7 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
       if (!item.source.commit) throw new Error('A reviewed commit is required');
       const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
       if (candidate.commit !== item.source.commit || candidate.candidateDigest !== item.candidateDigest) throw new Error('Candidate differs from the approved plan');
-      if (candidate.executableFiles.length) throw new Error('Executable candidates are not yet supported');
+      if (process.platform === 'win32' && candidate.executableFiles.length) throw new Error('Executable candidate modes cannot be verified on Windows');
       const staged = await stageWithSkills(skill, candidate);
       if (await digestSkill(skill.canonicalPath) !== item.installedDigest) throw new Error('Installation changed before application');
       const old = await manifest(skill.canonicalPath);
@@ -96,7 +95,9 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
       for (const [name, content] of staged) {
         const file = path.join(skill.canonicalPath, ...name.split('/'));
         await fs.mkdir(path.dirname(file), { recursive: true });
-        await fs.writeFile(file, content, { flag: 'wx' });
+        const executable = candidate.executableFiles.includes(name);
+        await fs.writeFile(file, content, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
+        if (executable && process.platform !== 'win32') await fs.chmod(file, 0o755);
       }
     }
   };

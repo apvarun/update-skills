@@ -19,7 +19,7 @@ const client = createClient({ project: true });
 const skills = await client.list();
 ```
 
-Git repositories can be reviewed using an explicit source record in `.update-skills.json`. The baseline digest must come from a trusted installation record; the tool does not infer it from a name. Obtain a digest with `list --json` and record it only after verifying the installed content:
+Git repositories can be reviewed using an explicit source record in `.update-skills.json`. The baseline digest must come from a trusted installation record; the tool does not infer it from a name. Obtain a digest with `list --json` and record it only after verifying the installed content. The pre-release digest format includes executable mode; baselines from earlier builds need to be reverified and recorded again:
 
 ```json
 {
@@ -38,6 +38,6 @@ Git repositories can be reviewed using an explicit source record in `.update-ski
 
 Use `update --only example --dry-run` to inspect a plan, then `update --only example` to apply it. An interactive terminal can select updates and confirm the displayed plan. For unattended updates, provide `--only` or `--all --yes`. Application checks the installation and candidate again, stages via the pinned skills CLI, backs up the installation, verifies the resulting digest, and attempts recovery if application fails. Baselines and retained backups live in the local state directory.
 
-This is **not a V1 release**. The current backend rejects skills with executable files; scanner coverage, provenance interoperability, reporting, recovery tooling, and other PRD features remain incomplete. The built-in scanner cannot establish that a skill is safe. No skill code is executed or uploaded during inspection. Internal symlinks and oversized skills are marked unsupported.
+This is **not a V1 release**. The backend preserves executable modes on POSIX systems; executable candidates are unsupported on Windows where their mode cannot be verified. Scanner coverage, provenance interoperability, reporting, recovery tooling, and other PRD features remain incomplete. The built-in scanner cannot establish that a skill is safe. No skill code is executed or uploaded during inspection. Internal symlinks and oversized skills are marked unsupported.
 
 The CLI emits a versioned JSON envelope with `status` and `errors`; its current shape is provisional and is not yet the PRD's published report schema. Do not use this early implementation as a security or CI release gate.
