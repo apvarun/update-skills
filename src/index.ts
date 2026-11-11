@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
 import { loadConfig } from './config.js';
+import { defaultStateDir, readState } from './state.js';
 
 export const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low', 'info', 'unknown']);
 export type Severity = z.infer<typeof SeveritySchema>;
@@ -13,7 +14,7 @@ export const SourceRefSchema = z.object({ provider: z.enum(['github', 'git', 'lo
 export type SourceRef = z.infer<typeof SourceRefSchema>;
 export const SkillInstallationSchema = z.object({ id: z.string(), name: z.string(), description: z.string().optional(), canonicalPath: z.string(), aliases: z.array(z.string()), scope: z.enum(['project', 'global']), agents: z.array(z.string()), source: SourceRefSchema, installedDigest: z.string(), baselineDigest: z.string().optional(), state: SkillStateSchema });
 export type SkillInstallation = z.infer<typeof SkillInstallationSchema>;
-export const ListOptionsSchema = z.object({ project: z.boolean().optional(), global: z.boolean().optional(), cwd: z.string().optional(), home: z.string().optional(), extraPaths: z.array(z.string()).optional() }).strict();
+export const ListOptionsSchema = z.object({ project: z.boolean().optional(), global: z.boolean().optional(), cwd: z.string().optional(), home: z.string().optional(), extraPaths: z.array(z.string()).optional(), stateDir: z.string().optional() }).strict();
 export type ListOptions = z.infer<typeof ListOptionsSchema>;
 export const CheckOptionsSchema = ListOptionsSchema.extend({ offline: z.boolean().optional() });
 export type CheckOptions = z.infer<typeof CheckOptionsSchema>;
@@ -81,6 +82,7 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
   const cwd = path.resolve(opts.cwd ?? process.cwd());
   const home = path.resolve(opts.home ?? os.homedir());
   const config = await loadConfig({ cwd, home });
+  const baselineState = await readState(path.resolve(opts.stateDir ?? defaultStateDir(home)));
   const project = opts.project ?? (opts.global ? false : config.discovery?.project ?? true);
   const global = opts.global ?? (opts.project ? false : config.discovery?.global ?? true);
   const roots: { dir: string; agent: string; scope: 'project' | 'global' }[] = [];
@@ -114,9 +116,12 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       if (provenance) {
         baselineDigest = provenance.baselineDigest;
         source = { provider: provenance.uri.startsWith('https://github.com/') ? 'github' : 'git', uri: provenance.uri, ref: provenance.ref, commit: null, relativePath: provenance.relativePath };
-        if (state !== 'unsupported') state = digest === baselineDigest ? 'tracked' : 'modified';
       }
-      found.set(canonical, { id: `skill:${hash(`${root.scope}\0${canonical}\0${source.uri ?? ''}\0${source.relativePath ?? ''}`).slice(0, 24)}`, ...data, canonicalPath: canonical, aliases: [alias], scope: root.scope, agents: [root.agent], source, installedDigest: digest, ...(baselineDigest ? { baselineDigest } : {}), state });
+      const id = `skill:${hash(`${root.scope}\0${canonical}\0${source.uri ?? ''}\0${source.relativePath ?? ''}`).slice(0, 24)}`;
+      const stored = baselineState.baselines[id];
+      if (baselineDigest && stored?.configuredDigest === baselineDigest) baselineDigest = stored.installedDigest;
+      if (baselineDigest && state !== 'unsupported') state = digest === baselineDigest ? 'tracked' : 'modified';
+      found.set(canonical, { id, ...data, canonicalPath: canonical, aliases: [alias], scope: root.scope, agents: [root.agent], source, installedDigest: digest, ...(baselineDigest ? { baselineDigest } : {}), state });
     }
   }
   return [...found.values()].map(s => ({ ...s, aliases: s.aliases.sort(compare), agents: s.agents.sort(compare) })).sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));

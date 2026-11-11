@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { list, digestSkill, type ListOptions, type SkillInstallation } from './index.js';
+import { defaultStateDir, recordBaseline } from './state.js';
 import { plan, UpdatePlanSchema, type UpdatePlan, type UpdatePlanItem } from './plan.js';
 
 export interface UpdateResult {
@@ -18,7 +18,6 @@ export interface UpdateBackend {
   apply(item: UpdatePlanItem, skill: SkillInstallation): Promise<void>;
 }
 export interface ApplyOptions extends ListOptions { stateDir?: string }
-const statePath = () => process.env.XDG_STATE_HOME ? path.join(process.env.XDG_STATE_HOME, 'update-skills') : process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'update-skills') : path.join(os.homedir(), '.local', 'state', 'update-skills');
 
 /**
  * Re-evaluate a plan under a write-session lock, back up each installation and
@@ -31,7 +30,8 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
   const eligible = approved.items.filter(item => item.decision === 'selected');
   for (const item of approved.items) if (item.decision !== 'selected') results.push({ skillId: item.skillId, status: item.decision === 'blocked' ? 'blocked' : 'skipped', beforeDigest: item.installedDigest, error: item.reasons.join(' ') || undefined });
   if (!eligible.length) return results;
-  const { stateDir = statePath(), ...discovery } = options;
+  const stateDir = options.stateDir ?? defaultStateDir(options.home);
+  const discovery = { ...options, stateDir };
   const inventory = await list(discovery);
   const available: { item: UpdatePlanItem; skill: SkillInstallation }[] = [];
   for (const item of eligible) {
@@ -62,12 +62,20 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
       let backedUp = false;
       try {
         await fs.mkdir(path.dirname(backup), { recursive: true, mode: 0o700 });
+        // Preserve the state that informed this operation alongside the skill backup.
+        try { await fs.copyFile(path.join(root, 'baselines.json'), `${backup}.baselines.json`, 1); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
         await fs.cp(skill.canonicalPath, backup, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
         if (await digestSkill(backup) !== item.installedDigest || await digestSkill(skill.canonicalPath) !== item.installedDigest) throw new Error('Installation changed during backup.');
         backedUp = true;
         await backend.apply(item, skill);
         const afterDigest = await digestSkill(skill.canonicalPath);
         if (afterDigest !== item.candidateDigest) throw new Error('Installed content does not match the approved candidate.');
+        if (!skill.baselineDigest) throw new Error('Missing verified baseline');
+        const config = await (await import('./config.js')).loadConfig({ cwd: discovery.cwd, home: discovery.home });
+        const provenance = config.sources?.find(source => source.uri === skill.source.uri && source.relativePath === skill.source.relativePath && source.ref === skill.source.ref && (path.resolve(discovery.cwd ?? process.cwd(), source.path) === skill.canonicalPath || skill.aliases.includes(path.resolve(discovery.cwd ?? process.cwd(), source.path))));
+        if (!provenance) throw new Error('Provenance configuration changed during update');
+        await recordBaseline(root, skill.id, provenance.baselineDigest, afterDigest);
         results.push({ skillId: item.skillId, status: 'updated', beforeDigest, afterDigest });
       } catch {
         if (!backedUp) { results.push({ skillId: item.skillId, status: 'failed', beforeDigest, error: 'Backup or verification failed before application.' }); continue; }

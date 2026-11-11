@@ -213,3 +213,21 @@ test('pinned skills backend stages only the reviewed candidate', async t => {
   assert.equal(await digestSkill(installed), baselineDigest);
   const tampered = { ...candidate, candidateDigest: baselineDigest }; await assert.rejects(stageWithSkills(installation, tampered), /differs/);
 });
+
+test('successful transactions persist a clean baseline without editing project config', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const newContent = skill('one', 'approved'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), newContent);
+  git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  const configFile = path.join(f.cwd, '.update-skills.json');
+  const configuration = JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }); await writeFile(configFile, configuration);
+  const options = { ...f.options, stateDir }; const review = await plan(['one'], options);
+  const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply(_item, skillInfo) { await writeFile(path.join(skillInfo.canonicalPath, 'SKILL.md'), newContent); } };
+  const [result] = await applyPlanWithBackend(review, backend, options); assert.equal(result.status, 'updated');
+  const [item] = await list(options); assert.equal(item.state, 'tracked'); assert.equal(item.baselineDigest, result.afterDigest);
+  assert.equal(await readFile(configFile, 'utf8'), configuration);
+  await writeFile(path.join(installed, 'extra'), 'local change'); assert.equal((await list(options))[0].state, 'modified');
+});
