@@ -424,3 +424,13 @@ test('discovery parses quoted and multiline YAML frontmatter and rejects malform
   const found = await list(f.options); assert.deepEqual(found.map(item => item.name), ['multiline', 'quoted-skill']);
   assert.equal(found[0].description, 'A useful skill with several words.'); assert.equal(found[1].description, "Use Bob's tools: safely");
 });
+
+test('similarity reports likely overlap without conflating it with exact copies', async t => {
+  const { DedupeReportSchema, weightedJaccard } = await import('../dist/index.js'); const f = await fixture(t);
+  const body = '# Database migrations\nReview schema migrations and validate rollback procedures carefully.';
+  const a = await add(f, 'one', 'one', body); const b = await add(f, 'two', 'two', body); await add(f, 'three', 'three', '# Photography lighting\nCompose portraits using soft natural light.');
+  const report = await dedupe({ ...f.options, similar: true }); DedupeReportSchema.parse(report);
+  assert.equal(report.groups.length, 0); assert.equal(report.similar.length, 1); assert.equal(report.similar[0].classification, 'likely_overlap');
+  assert.equal(weightedJaccard(new Map(), new Map()), 0); assert.ok((await readFile(path.join(a, 'SKILL.md'), 'utf8')).includes(body)); assert.ok((await readFile(path.join(b, 'SKILL.md'), 'utf8')).includes(body));
+  const exactOnly = await dedupe({ ...f.options, exact: true }); assert.deepEqual(exactOnly.similar, []);
+});

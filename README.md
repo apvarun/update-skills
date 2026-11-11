@@ -11,7 +11,7 @@ node dist/cli.js audit --project --json
 node dist/cli.js dedupe --project
 ```
 
-`list` discovers valid frontmatter-bearing skills in `.agents/skills`, `.claude/skills`, `.codex/skills`, and `.cursor/skills` under the current directory and home directory. Symlinked installations are grouped. The library also accepts `cwd`, `home`, and `extraPaths` discovery options. `audit` runs a small set of heuristics locally, with file and line evidence; matches are not confirmed vulnerabilities. `audit --changed` compares candidate instructions with the installed files. `dedupe` compares deterministic content digests and never removes files.
+`list` discovers valid frontmatter-bearing skills in `.agents/skills`, `.claude/skills`, `.codex/skills`, and `.cursor/skills` under the current directory and home directory. Symlinked installations are grouped. The library also accepts `cwd`, `home`, and `extraPaths` discovery options. `audit` runs a small set of heuristics locally, with file and line evidence; matches are not confirmed vulnerabilities. `audit --changed` compares candidate instructions with the installed files. `dedupe` reports exact digest matches and heuristic text overlap without removing files. `--exact` and `--similar` select either view; similarity is not proof of functional equivalence.
 
 ```ts
 import { createClient } from 'update-skills';
