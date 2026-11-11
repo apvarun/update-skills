@@ -212,3 +212,6 @@ export { probeSkillsBackend, stageWithSkills, createSkillsBackend } from './skil
 
 export { JsonReportSchema, makeJsonReport } from './report.js';
 export type { JsonReport } from './report.js';
+
+export { doctor } from './doctor.js';
+export type { DoctorReport } from './doctor.js';

@@ -2,7 +2,7 @@
 import { Command, CommanderError } from 'commander';
 import { list, check, audit, dedupe, diffSkill, createClient, type ListOptions, type Severity } from './index.js';
 import { makeJsonReport } from './report.js';
-import { execFileSync } from 'node:child_process';
+import { doctor } from './doctor.js';
 import { z } from 'zod';
 
 const program = new Command();
@@ -41,9 +41,10 @@ common(program.command('audit').description('Inspect skill content without execu
 common(program.command('dedupe').description('Report exact duplicate skills').option('--exact').option('--similar')).action(async o => {
   const report = await dedupe({ ...opts(o), exact: !!o.exact, similar: !!o.similar }); print('dedupe', report, !!o.json, report.errors, o.json ? await list(opts(o)) : []); if (report.errors.length) process.exitCode = 6;
 });
-common(program.command('doctor').description('Check local prerequisites')).action(o => {
-  let git = 'unavailable'; try { git = execFileSync('git', ['--version'], { encoding: 'utf8', timeout: 3000 }).trim(); } catch { /* unavailable */ }
-  print('doctor', { node: process.version, git, backend: 'unsupported: compatibility has not been verified', scanner: 'builtin' }, !!o.json);
+common(program.command('doctor').description('Check local prerequisites')).action(async o => {
+  const report = await doctor(opts(o)); print('doctor', report, !!o.json, report.errors);
+  if (!report.backend.supported || !report.node.supported) process.exitCode = 6;
+  else if (!report.git.available || report.errors.length) process.exitCode = 3;
 });
 common(program.command('update').description('Review and apply selected updates').option('--only <names>').option('--all').option('--yes').option('--dry-run')).action(async o => {
   const interactive = !!process.stdin.isTTY && !o.json;

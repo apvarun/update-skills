@@ -359,3 +359,13 @@ test('check threshold returns findings exit code and invalid arguments emit JSON
   const invalid = spawnSync(process.execPath, [cli, 'list', '--nonsense', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
   assert.equal(invalid.status, 2); assert.equal(JSON.parse(invalid.stdout).errors[0].code, 'INVALID_ARGUMENT');
 });
+
+test('doctor reports runtime, pinned backend, Git and broken discovery symlinks', async t => {
+  const { doctor } = await import('../dist/index.js'); const f = await fixture(t);
+  const broken = path.join(f.cwd, '.cursor', 'skills'); await mkdir(path.dirname(broken), { recursive: true });
+  try { await symlink(path.join(f.root, 'absent'), broken, 'junction'); }
+  catch (error) { if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('Symlink privileges unavailable'); throw error; }
+  const report = await doctor(f.options); assert.equal(report.node.supported, true); assert.equal(report.git.available, true);
+  assert.equal(report.backend.version, '1.8.1'); assert.equal(report.paths.find(item => item.path === broken).status, 'broken_symlink');
+  assert.ok(report.errors.some(error => error.includes('broken_symlink')));
+});
