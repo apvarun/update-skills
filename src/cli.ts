@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command, CommanderError } from 'commander';
-import { list, check, audit, dedupe, type ListOptions, type Severity } from './index.js';
+import { list, check, audit, dedupe, diffSkill, type ListOptions, type Severity } from './index.js';
 import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
 
@@ -39,8 +39,11 @@ common(program.command('update').description('Update selected skills').option('-
   const errors = [!process.stdin.isTTY && !o.only && !(o.all && o.yes) ? 'Non-interactive updates require --only or --all --yes.' : 'Updates are unavailable until provenance, backend compatibility, verification and recovery are implemented.'];
   print('update', { results: [] }, !!o.json, errors); if (!o.json) console.error(errors[0]); process.exitCode = !process.stdin.isTTY && !o.only && !(o.all && o.yes) ? 2 : 6;
 });
-common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--format <format>')).action((_skill, o) => {
-  const errors = ['Candidate resolution is not implemented.']; print('diff', { changes: [] }, !!o.json, errors); if (!o.json) console.error(errors[0]); process.exitCode = 6;
+common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--format <format>', 'unified', 'unified')).action(async (skill, o) => {
+  if (o.format !== 'unified') throw new Error('Only unified diff format is supported.');
+  const result = await diffSkill(skill, { ...opts(o), stat: !!o.stat });
+  const summary = result.changes.map(change => `${change.type}\t${change.path}${change.isBinary ? ' (binary)' : ''}`).join('\n');
+  print('diff', o.json ? result : o.stat ? summary || 'No changes.' : result.patch || 'No changes.', !!o.json);
 });
 try { await program.parseAsync(process.argv); }
 catch (error) {

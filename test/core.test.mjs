@@ -81,3 +81,21 @@ test('local Git checks skill subtree rather than repository commits', async t =>
   report = await check(f.options); assert.equal(report.skills[0].status, 'update_available'); assert.equal(report.skills[0].changedFiles[0].path, 'SKILL.md');
   git('update-ref', '-d', 'HEAD'); report = await check(f.options); assert.equal(report.skills[0].status, 'unknown');
 });
+
+test('diff shows bounded redacted changes and rejects ambiguous names', async t => {
+  const { diffSkill } = await import('../dist/index.js');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true });
+  await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'new line\ntoken=supersecretvalue'));
+  await writeFile(path.join(repo, 'skills', 'one', 'new.bin'), Buffer.from([0, 1, 2]));
+  git('add', '.'); git('commit', '-m', 'initial');
+  const installed = await add(f, 'one', 'one', 'old line'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const result = await diffSkill('one', f.options);
+  assert.match(result.patch, /\+new line/); assert.match(result.patch, /-old line/); assert.doesNotMatch(result.patch, /supersecretvalue/);
+  assert.equal(result.changes.find(change => change.path === 'new.bin').isBinary, true);
+  const stat = await diffSkill('one', { ...f.options, stat: true }); assert.equal(stat.patch, ''); assert.equal(stat.changes.length, 2);
+  await add(f, 'two', 'one'); await assert.rejects(diffSkill('one', f.options), /Ambiguous skill name.*skill:/);
+});

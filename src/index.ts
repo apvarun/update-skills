@@ -180,3 +180,5 @@ export type { Config, SourceConfig } from './config.js';
 
 export { resolveLocalGit } from './sources.js';
 export type { FileChange, ResolvedCandidate } from './sources.js';
+export { diffSkill, selectSkill } from './diff.js';
+export type { SkillDiff } from './diff.js';
