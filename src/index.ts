@@ -222,3 +222,4 @@ export { plan, UpdatePlanSchema, UpdatePlanItemSchema } from './plan.js';
 export type { UpdatePlan, UpdatePlanItem } from './plan.js';
 export { applyPlanWithBackend } from './transaction.js';
 export type { UpdateBackend, UpdateResult, ApplyOptions } from './transaction.js';
+export { probeSkillsBackend, stageWithSkills } from './skills-backend.js';

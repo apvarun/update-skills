@@ -197,3 +197,19 @@ test('transaction respects an existing write-session lock', async t => {
   let called = false; const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply() { called = true; } };
   await assert.rejects(applyPlanWithBackend(review, backend, { ...f.options, stateDir }), /write lock/); assert.equal(called, false); assert.equal(await digestSkill(installed), baselineDigest);
 });
+
+test('pinned skills backend stages only the reviewed candidate', async t => {
+  const { probeSkillsBackend, stageWithSkills, resolveCandidate } = await import('../dist/index.js');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'new'));
+  await writeFile(path.join(repo, 'skills', 'one', 'notes.txt'), 'candidate file'); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const [installation] = await list(f.options); const candidate = await resolveCandidate(installation);
+  assert.equal((await probeSkillsBackend()).version, '1.8.1');
+  const staged = await stageWithSkills(installation, candidate); assert.equal(staged.get('notes.txt').toString(), 'candidate file');
+  assert.equal(await digestSkill(installed), baselineDigest);
+  const tampered = { ...candidate, candidateDigest: baselineDigest }; await assert.rejects(stageWithSkills(installation, tampered), /differs/);
+});
