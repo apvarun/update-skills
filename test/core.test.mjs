@@ -117,3 +117,36 @@ test('changed audit identifies introduced behavior without executing candidate s
   assert.equal(result.findings[1].evidence.ruleId, 'SEC002');
   await assert.rejects(readFile(path.join(f.root, 'executed')));
 });
+
+test('remote Git resolves over HTTP and offline mode makes no request', async t => {
+  const { createServer } = await import('node:http');
+  const { spawn } = await import('node:child_process');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo.git'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'remote update'));
+  git('add', '.'); git('commit', '-m', 'candidate');
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    const url = new URL(req.url, 'http://localhost');
+    const backend = spawn('git', ['http-backend'], { env: { ...process.env, GIT_PROJECT_ROOT: f.root, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers['content-type'] ?? '', CONTENT_LENGTH: req.headers['content-length'] ?? '', GIT_CONFIG_NOSYSTEM: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
+    req.pipe(backend.stdin); let headers = Buffer.alloc(0); let sent = false;
+    backend.stdout.on('data', chunk => {
+      if (sent) { res.write(chunk); return; }
+      headers = Buffer.concat([headers, chunk]); const index = headers.indexOf('\r\n\r\n'); if (index < 0) return;
+      const lines = headers.subarray(0, index).toString().split('\r\n'); let status = 200;
+      for (const line of lines) { const colon = line.indexOf(':'); if (colon < 0) continue; const key = line.slice(0, colon); const value = line.slice(colon + 1).trim(); if (key.toLowerCase() === 'status') status = Number.parseInt(value, 10); else res.setHeader(key, value); }
+      res.statusCode = status; res.write(headers.subarray(index + 4)); sent = true;
+    });
+    backend.stdout.on('end', () => res.end()); backend.on('error', () => res.destroy());
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  const uri = `http://127.0.0.1:${server.address().port}/repo.git`;
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  let report = await check({ ...f.options, offline: true }); assert.equal(report.skills[0].status, 'unknown'); assert.equal(requests, 0);
+  report = await check(f.options); assert.equal(report.skills[0].status, 'update_available'); assert.ok(requests > 0);
+  const { diffSkill } = await import('../dist/index.js'); assert.match((await diffSkill('one', f.options)).patch, /remote update/);
+});

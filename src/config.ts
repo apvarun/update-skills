@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const SourceSchema = z.object({
   path: z.string().min(1),
-  uri: z.string().min(1),
+  uri: z.string().min(1).refine(value => { try { if (!/^(https?|ssh):\/\//i.test(value)) return true; const url = new URL(value); return !(url.protocol !== 'ssh:' && url.username) && !url.password && !url.search && !url.hash; } catch { return false; } }, 'Source URI must not contain credentials, query parameters, or fragments'),
   ref: z.string().min(1),
   relativePath: z.string().min(1),
   baselineDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/)

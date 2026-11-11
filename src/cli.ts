@@ -18,7 +18,7 @@ common(program.command('list').description('List installed skills')).action(asyn
 });
 common(program.command('check').description('Check for upstream changes').option('--all').option('--offline').option('--fail-on <severity>')).action(async o => {
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);
-  const report = await check({ ...opts(o), offline: !!o.offline }); print('check', report, !!o.json, report.errors);
+  const report = await check({ ...opts(o), offline: o.offline }); print('check', report, !!o.json, report.errors);
   if (report.skills.some(skill => skill.status === 'unknown')) process.exitCode = 3;
 });
 common(program.command('audit').description('Inspect skill content without executing it').option('--changed').option('--scanner <scanner>', 'builtin or snyk', 'builtin').option('--fail-on <severity>')).action(async o => {

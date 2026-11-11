@@ -19,7 +19,7 @@ const client = createClient({ project: true });
 const skills = await client.list();
 ```
 
-Local Git repositories can be reviewed using an explicit source record in `.update-skills.json`. The baseline digest must come from a trusted installation record; the tool does not infer it from a name. Obtain a digest with `list --json` and record it only after verifying the installed content:
+Git repositories can be reviewed using an explicit source record in `.update-skills.json`. The baseline digest must come from a trusted installation record; the tool does not infer it from a name. Obtain a digest with `list --json` and record it only after verifying the installed content:
 
 ```json
 {
@@ -34,7 +34,7 @@ Local Git repositories can be reviewed using an explicit source record in `.upda
 }
 ```
 
-`check` compares the resolved Git subtree against installed content; `diff example` displays a bounded unified diff. Remote sources are not yet supported. Unresolvable or untracked sources report unknown, and `check` exits 3 if any source is unknown.
+`check` compares the resolved Git subtree against installed content; `diff example` displays a bounded unified diff. HTTPS, HTTP, SSH and local Git sources are supported. Remote fetches use temporary repositories and a time and approximate disk limit. Offline mode does not fetch remote sources; no persistent candidate cache is available yet. Unresolvable or untracked sources report unknown, and `check` exits 3 if any source is unknown.
 
 This is **not a V1 release**. Remote Git resolution, interactive review, update application and recovery, and the optional scanner and similarity adapters are not implemented. `update` fails closed. No skill code is executed, no content is uploaded, and no installed files are changed. Internal symlinks and oversized skills are marked unsupported. The audit rules are incomplete and cannot establish that a skill is safe.
 

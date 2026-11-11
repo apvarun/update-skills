@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createTwoFilesPatch } from 'diff';
-import { list, type ListOptions, type SkillInstallation } from './index.js';
-import { resolveLocalGit, type FileChange } from './sources.js';
+import { list, loadConfig, type ListOptions, type SkillInstallation } from './index.js';
+import { resolveCandidate, type FileChange } from './sources.js';
 
 export interface SkillDiff { skillId: string; name: string; commit: string; candidateDigest: string; changes: FileChange[]; patch: string; truncated: boolean }
 
@@ -30,7 +30,8 @@ const maxPatchBytes = 1_000_000;
 export async function diffSkill(idOrName: string, options: ListOptions & { stat?: boolean } = {}): Promise<SkillDiff> {
   const { stat, ...discovery } = options;
   const skill = selectSkill(await list(discovery), idOrName);
-  const candidate = await resolveLocalGit(skill);
+  const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
+  const candidate = await resolveCandidate(skill, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
   const changes: FileChange[] = [];
   const patches: string[] = [];
   let total = 0;

@@ -16,7 +16,12 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
   if (!uri || !ref || !relativePath) throw new Error('Source URI, ref and relative path are required');
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(uri) || /^[^/]+@[^:]+:/.test(uri)) throw new Error('Remote Git resolution is not implemented');
   if (relativePath.startsWith('/') || relativePath.split(/[\\/]/).some(p => !p || p === '.' || p === '..') || relativePath.includes('\\')) throw new Error('Unsafe source path');
-  const git = async (args: string[], maxBuffer = 50_000_000) => (await exec('git', ['-C', path.resolve(uri), ...args], { encoding: 'buffer', timeout, maxBuffer, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' } })).stdout;
+  const deadline = Date.now() + timeout;
+  const git = async (args: string[], maxBuffer = 50_000_000) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('Git resolution timed out');
+    return (await exec('git', ['-C', path.resolve(uri), ...args], { encoding: 'buffer', timeout: remaining, maxBuffer, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' } })).stdout;
+  };
   const commit = (await git(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], 1024)).toString().trim();
   if (!/^[a-f0-9]{40,64}$/.test(commit)) throw new Error('Invalid resolved commit');
   const tree = (await git(['ls-tree', '-rz', '--full-tree', commit, '--', relativePath], 5_000_000)).toString('utf8');
@@ -47,4 +52,61 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
     changedFiles.push({ path: name, type: before ? after ? 'modified' : 'deleted' : 'added', ...(before ? { beforeDigest: before } : {}), ...(after ? { afterDigest: after } : {}), isBinary: data?.includes(0) ?? false });
   }
   return { skillId: skill.id, commit, candidateDigest, changedFiles, files };
+}
+
+export interface ResolveOptions { offline?: boolean; timeoutMs?: number }
+const remotePattern = /^(https?|ssh):\/\//i;
+const scpPattern = /^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9._-]+:[^\\]/;
+
+/** Fetch into a disposable bare repository and resolve the immutable FETCH_HEAD. */
+export async function resolveCandidate(skill: SkillInstallation, options: ResolveOptions = {}): Promise<ResolvedCandidate> {
+  const { uri, ref } = skill.source;
+  if (!uri || !ref) throw new Error('Source URI and ref are required');
+  const remote = remotePattern.test(uri) || (!/^[A-Za-z]:[\\/]/.test(uri) && scpPattern.test(uri));
+  if (!remote) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(uri)) throw new Error('Unsupported Git transport');
+    return resolveLocalGit(skill, options.timeoutMs);
+  }
+  if (options.offline) throw new Error('Remote candidate is unavailable offline');
+  if (remotePattern.test(uri)) {
+    const url = new URL(uri);
+    if ((url.protocol !== 'ssh:' && url.username) || url.password || url.search || url.hash) throw new Error('Remote URLs must not contain credentials, query parameters, or fragments');
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) || ref.includes('..') || ref.endsWith('/') || ref.endsWith('.') || ref.includes('//') || ref.endsWith('.lock')) throw new Error('Invalid Git reference');
+  const [{ promises: fs }, os] = await Promise.all([import('node:fs'), import('node:os')]);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'update-skills-source-'));
+  const timeout = options.timeoutMs ?? 15000;
+  // Disable user-controlled URL rewrites and external helpers; never persist credentials.
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_ALLOW_PROTOCOL: 'https:http:ssh', GIT_ASKPASS: '', SSH_ASKPASS: '' };
+  const start = Date.now();
+  try {
+    await exec('git', ['init', '--bare', '--quiet', tmp], { timeout, maxBuffer: 100_000, env });
+    const controller = new AbortController();
+    let overLimit = false;
+    let scan: Promise<void> | undefined;
+    async function diskSize(dir: string): Promise<number> {
+      let total = 0;
+      for (const item of await fs.readdir(dir, { withFileTypes: true })) {
+        const file = path.join(dir, item.name);
+        if (item.isDirectory()) total += await diskSize(file);
+        else if (item.isFile()) total += (await fs.stat(file)).size;
+        if (total > 100_000_000) return total;
+      }
+      return total;
+    }
+    const monitor = setInterval(() => {
+      if (scan) return;
+      scan = diskSize(tmp).then(size => { if (size > 100_000_000) { overLimit = true; controller.abort(); } }).catch(() => { controller.abort(); }).finally(() => { scan = undefined; });
+    }, 100);
+    try {
+      await exec('git', ['-C', tmp, '-c', 'core.hooksPath=/dev/null', 'fetch', '--no-tags', '--depth=1', '--', uri, ref], { timeout: Math.max(1, timeout - (Date.now() - start)), maxBuffer: 100_000, env, signal: controller.signal });
+      if (await diskSize(tmp) > 100_000_000) overLimit = true;
+      if (overLimit) throw new Error('Remote repository exceeds size limit');
+    } catch {
+      throw new Error(overLimit ? 'Remote repository exceeds size limit' : 'Remote fetch failed or timed out');
+    } finally { clearInterval(monitor); await scan; }
+    const remaining = timeout - (Date.now() - start);
+    if (remaining <= 0) throw new Error('Remote resolution timed out');
+    return await resolveLocalGit({ ...skill, source: { ...skill.source, uri: tmp, ref: 'FETCH_HEAD' } }, remaining);
+  } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 }

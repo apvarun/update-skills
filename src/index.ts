@@ -125,13 +125,14 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
 export async function check(options: CheckOptions = {}): Promise<CheckReport> {
   const { offline, ...discovery } = CheckOptionsSchema.parse(options);
   const skills = await list(discovery);
-  const { resolveLocalGit } = await import('./sources.js');
+  const { resolveCandidate } = await import('./sources.js');
+  const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
   const results: CheckReport['skills'] = [];
   for (const skill of skills) {
     if (skill.state === 'unsupported') { results.push({ skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installed content is unsupported.' }); continue; }
     if (!skill.source.uri) { results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Trusted provenance is unavailable.' }); continue; }
     try {
-      const candidate = await resolveLocalGit(skill);
+      const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs });
       const updateAvailable = candidate.candidateDigest !== skill.installedDigest;
       results.push({ skillId: skill.id, status: updateAvailable ? 'update_available' : 'up_to_date', updateAvailable, candidateDigest: candidate.candidateDigest, candidateCommit: candidate.commit, changedFiles: candidate.changedFiles });
     } catch {
@@ -159,12 +160,13 @@ export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
   const { scanner = 'builtin', changed, ...discovery } = AuditOptionsSchema.parse(options);
   if (scanner !== 'builtin') return { findings: [], errors: ['External scanner integration is not supported.'], scannerStatus: 'unknown' };
   const skills = await list(discovery); const findings: SecurityFinding[] = []; const errors: string[] = [];
-  const { resolveLocalGit } = await import('./sources.js');
+  const { resolveCandidate } = await import('./sources.js');
+  const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
   for (const skill of skills) {
     if (skill.state === 'unsupported') { errors.push(`Cannot inspect ${skill.id}: unsupported content`); continue; }
     try {
       if (changed) {
-        const candidate = await resolveLocalGit(skill);
+        const candidate = await resolveCandidate(skill, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
         for (const change of candidate.changedFiles) {
           const bytes = candidate.files.get(change.path);
           if (!bytes) continue;
@@ -211,7 +213,7 @@ export function createClient(defaults: ListOptions = {}) {
 export { ConfigSchema, loadConfig } from './config.js';
 export type { Config, SourceConfig } from './config.js';
 
-export { resolveLocalGit } from './sources.js';
+export { resolveLocalGit, resolveCandidate } from './sources.js';
 export type { FileChange, ResolvedCandidate } from './sources.js';
 export { diffSkill, selectSkill } from './diff.js';
 export type { SkillDiff } from './diff.js';
