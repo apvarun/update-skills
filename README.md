@@ -40,4 +40,4 @@ Use `update --only example --dry-run` to inspect a plan, then `update --only exa
 
 This is **not a V1 release**. The backend preserves executable modes on POSIX systems; executable candidates are unsupported on Windows where their mode cannot be verified. Scanner coverage, provenance interoperability, reporting, recovery tooling, and other PRD features remain incomplete. The built-in scanner cannot establish that a skill is safe. No skill code is executed or uploaded during inspection. Internal symlinks and oversized skills are marked unsupported.
 
-The CLI emits a versioned JSON envelope with `status` and `errors`; its current shape is provisional and is not yet the PRD's published report schema. Do not use this early implementation as a security or CI release gate.
+The CLI emits versioned JSON reports with per-skill status, a summary, and coded errors. The schema is included at `schemas/report-v1.schema.json`; regenerate it with `npm run schema:generate`. Common credential formats are redacted, but redaction cannot guarantee removal of every secret. Do not use this early implementation as a security release gate.

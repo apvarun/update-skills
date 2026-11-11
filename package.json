@@ -17,11 +17,13 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "schemas"
   ],
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "schema:generate": "npm run build && node scripts/generate-schema.mjs"
   },
   "dependencies": {
     "commander": "14.0.2",
@@ -32,6 +34,8 @@
   "devDependencies": {
     "@types/diff": "7.0.2",
     "@types/node": "22.19.15",
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1",
     "typescript": "5.9.3"
   }
 }

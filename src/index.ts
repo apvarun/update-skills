@@ -18,7 +18,7 @@ export const ListOptionsSchema = z.object({ project: z.boolean().optional(), glo
 export type ListOptions = z.infer<typeof ListOptionsSchema>;
 export const CheckOptionsSchema = ListOptionsSchema.extend({ offline: z.boolean().optional() });
 export type CheckOptions = z.infer<typeof CheckOptionsSchema>;
-export const AuditOptionsSchema = ListOptionsSchema.extend({ scanner: z.enum(['builtin', 'snyk']).optional(), changed: z.boolean().optional() });
+export const AuditOptionsSchema = ListOptionsSchema.extend({ scanner: z.enum(['builtin', 'snyk']).optional(), changed: z.boolean().optional(), offline: z.boolean().optional() });
 export type AuditOptions = z.infer<typeof AuditOptionsSchema>;
 export const DedupeOptionsSchema = ListOptionsSchema.extend({ exact: z.boolean().optional(), similar: z.boolean().optional() });
 export type DedupeOptions = z.infer<typeof DedupeOptionsSchema>;
@@ -164,7 +164,7 @@ export function scanText(skillId: string, file: string, bytes: Buffer, introduce
   return findings;
 }
 export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
-  const { scanner = 'builtin', changed, ...discovery } = AuditOptionsSchema.parse(options);
+  const { scanner = 'builtin', changed, offline, ...discovery } = AuditOptionsSchema.parse(options);
   if (scanner !== 'builtin') return { findings: [], errors: ['External scanner integration is not supported.'], scannerStatus: 'unknown' };
   const skills = await list(discovery); const findings: SecurityFinding[] = []; const errors: string[] = [];
   const { resolveCandidate } = await import('./sources.js');
@@ -173,7 +173,7 @@ export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
     if (skill.state === 'unsupported') { errors.push(`Cannot inspect ${skill.id}: unsupported content`); continue; }
     try {
       if (changed) {
-        const candidate = await resolveCandidate(skill, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
+        const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs });
         findings.push(...await (await import('./plan.js')).scanCandidate(skill, candidate));
       } else {
         for (const file of await manifest(skill.canonicalPath)) {
@@ -209,3 +209,6 @@ export type { UpdatePlan, UpdatePlanItem } from './plan.js';
 export { applyPlanWithBackend } from './transaction.js';
 export type { UpdateBackend, UpdateResult, ApplyOptions } from './transaction.js';
 export { probeSkillsBackend, stageWithSkills, createSkillsBackend } from './skills-backend.js';
+
+export { JsonReportSchema, makeJsonReport } from './report.js';
+export type { JsonReport } from './report.js';

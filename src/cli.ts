@@ -1,15 +1,21 @@
 #!/usr/bin/env node
 import { Command, CommanderError } from 'commander';
 import { list, check, audit, dedupe, diffSkill, createClient, type ListOptions, type Severity } from './index.js';
+import { makeJsonReport } from './report.js';
 import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
 
 const program = new Command();
 program.name('update-skills').description('Review and audit installed agent skills').version('0.1.0').showHelpAfterError().exitOverride();
 function common(command: Command) { return command.option('--project', 'project scope only').option('--global', 'global scope only').option('--json', 'JSON output'); }
+function meetsThreshold(severity: Severity, threshold: Severity): boolean {
+  const ranked: Severity[] = ['critical', 'high', 'medium', 'low', 'info'];
+  if (severity === 'unknown' || threshold === 'unknown') return severity === threshold;
+  return ranked.indexOf(severity) <= ranked.indexOf(threshold);
+}
 function opts(o: { project?: boolean; global?: boolean }): ListOptions { return { ...(o.project ? { project: true } : {}), ...(o.global ? { global: true } : {}) }; }
-function print(command: string, data: unknown, json: boolean, errors: string[] = []) {
-  if (json) console.log(JSON.stringify({ schemaVersion: 1, generatedAt: new Date().toISOString(), tool: { name: 'update-skills', version: '0.1.0' }, status: errors.length ? 'unknown' : 'success', command, data, errors }, null, 2));
+function print(command: string, data: unknown, json: boolean, errors: string[] = [], inventory: Awaited<ReturnType<typeof list>> = []) {
+  if (json) console.log(JSON.stringify(makeJsonReport(command, data, errors, inventory), null, 2));
   else console.log(typeof data === 'string' ? data : JSON.stringify(data, null, 2));
 }
 common(program.command('list').description('List installed skills')).action(async o => {
@@ -18,18 +24,22 @@ common(program.command('list').description('List installed skills')).action(asyn
 });
 common(program.command('check').description('Check for upstream changes').option('--all').option('--offline').option('--fail-on <severity>')).action(async o => {
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);
-  const report = await check({ ...opts(o), offline: o.offline }); print('check', report, !!o.json, report.errors);
-  if (report.skills.some(skill => skill.status === 'unknown')) process.exitCode = 3;
+  const report = await check({ ...opts(o), offline: o.offline });
+  const scan = o.failOn ? await audit({ ...opts(o), changed: true, offline: o.offline }) : undefined;
+  const errors = [...report.errors, ...(scan?.errors ?? [])];
+  print('check', scan ? { ...report, findings: scan.findings, scannerStatus: scan.scannerStatus } : report, !!o.json, errors, o.json ? await list(opts(o)) : []);
+  if (report.skills.some(skill => skill.status === 'unknown') || scan?.scannerStatus === 'unknown') process.exitCode = 3;
+  else if (report.skills.some(skill => skill.status === 'unsupported')) process.exitCode = 6;
+  else if (o.failOn && scan?.findings.some(finding => meetsThreshold(finding.severity, o.failOn))) process.exitCode = 1;
 });
 common(program.command('audit').description('Inspect skill content without executing it').option('--changed').option('--scanner <scanner>', 'builtin or snyk', 'builtin').option('--fail-on <severity>')).action(async o => {
-  const levels: Severity[] = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);
-  const report = await audit({ ...opts(o), scanner: o.scanner, changed: !!o.changed }); print('audit', report, !!o.json, report.errors);
+  const report = await audit({ ...opts(o), scanner: o.scanner, changed: !!o.changed }); print('audit', report, !!o.json, report.errors, o.json ? await list(opts(o)) : []);
   if (report.scannerStatus === 'unknown') process.exitCode = 6;
-  else if (o.failOn && report.findings.some(f => levels.indexOf(f.severity) <= levels.indexOf(o.failOn))) process.exitCode = 1;
+  else if (o.failOn && report.findings.some(f => meetsThreshold(f.severity, o.failOn))) process.exitCode = 1;
 });
 common(program.command('dedupe').description('Report exact duplicate skills').option('--exact').option('--similar')).action(async o => {
-  const report = await dedupe({ ...opts(o), exact: !!o.exact, similar: !!o.similar }); print('dedupe', report, !!o.json, report.errors); if (report.errors.length) process.exitCode = 6;
+  const report = await dedupe({ ...opts(o), exact: !!o.exact, similar: !!o.similar }); print('dedupe', report, !!o.json, report.errors, o.json ? await list(opts(o)) : []); if (report.errors.length) process.exitCode = 6;
 });
 common(program.command('doctor').description('Check local prerequisites')).action(o => {
   let git = 'unavailable'; try { git = execFileSync('git', ['--version'], { encoding: 'utf8', timeout: 3000 }).trim(); } catch { /* unavailable */ }
@@ -72,7 +82,7 @@ common(program.command('update').description('Review and apply selected updates'
     const candidate = checked.skills.find(value => value.skillId === item.skillId && value.candidateCommit === item.source.commit && value.candidateDigest === item.candidateDigest);
     return { ...item, name: skill?.name, path: skill?.canonicalPath, changedFiles: candidate?.changedFiles ?? [], warnings: review.findings.filter(finding => finding.skillId === item.skillId) };
   });
-  if (o.dryRun) { const errors = [...unknown, ...review.items.filter(item => item.decision === 'blocked').map(item => `${item.skillId}: ${item.reasons.join(' ')}`)]; print('update', { dryRun: true, plan: review, details }, !!o.json, errors); if (review.items.some(item => item.decision === 'blocked')) process.exitCode = 5; else if (unknown.length) process.exitCode = 3; return; }
+  if (o.dryRun) { const errors = [...unknown, ...review.items.filter(item => item.decision === 'blocked').map(item => `${item.skillId}: ${item.reasons.join(' ')}`)]; print('update', { dryRun: true, plan: review, details }, !!o.json, errors, inventory); if (review.items.some(item => item.decision === 'blocked')) process.exitCode = 5; else if (unknown.length) process.exitCode = 3; return; }
   if (interactive && !o.yes) {
     console.log(JSON.stringify({ planId: review.planId, details, backup: 'Backups are retained in local update-skills state; recovery is best effort.' }, null, 2));
     const { createInterface } = await import('node:readline/promises');
@@ -83,7 +93,7 @@ common(program.command('update').description('Review and apply selected updates'
   }
   const results = await client.apply(review);
   const errors = [...unknown, ...results.filter(result => result.status === 'failed' || result.status === 'rolled_back' || result.status === 'blocked').map(result => `${result.skillId}: ${result.error ?? result.status}`)];
-  print('update', { planId: review.planId, results }, !!o.json, errors);
+  print('update', { planId: review.planId, results }, !!o.json, errors, inventory);
   if (results.some(result => result.status === 'failed' || result.status === 'rolled_back')) process.exitCode = 4;
   else if (results.some(result => result.status === 'blocked')) process.exitCode = 5;
   else if (unknown.length) process.exitCode = 3;
@@ -92,10 +102,10 @@ common(program.command('diff').argument('<skill>').description('Show candidate c
   if (o.format !== 'unified') throw new Error('Only unified diff format is supported.');
   const result = await diffSkill(skill, { ...opts(o), stat: !!o.stat });
   const summary = result.changes.map(change => `${change.type}\t${change.path}${change.isBinary ? ' (binary)' : ''}`).join('\n');
-  print('diff', o.json ? result : o.stat ? summary || 'No changes.' : result.patch || 'No changes.', !!o.json);
+  print('diff', o.json ? result : o.stat ? summary || 'No changes.' : result.patch || 'No changes.', !!o.json, [], o.json ? await list(opts(o)) : []);
 });
 try { await program.parseAsync(process.argv); }
 catch (error) {
-  if (error instanceof CommanderError) { if (error.code !== 'commander.helpDisplayed' && error.code !== 'commander.version') process.exitCode = 2; }
-  else { const message = error instanceof Error ? error.message : String(error); if (process.argv.includes('--json')) print('error', null, true, [message]); else console.error(message); process.exitCode = 2; }
+  if (error instanceof CommanderError) { if (error.code !== 'commander.helpDisplayed' && error.code !== 'commander.version') { if (process.argv.includes('--json')) print('error', null, true, [error.message]); process.exitCode = 2; } }
+  else { const message = error instanceof Error ? error.message : String(error); if (process.argv.includes('--json')) print('error', null, true, [message]); else console.error(message); process.exitCode = /(?:fetch failed|source resolution|unavailable offline|timed out)/i.test(message) ? 3 : 2; }
 }
