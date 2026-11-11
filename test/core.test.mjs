@@ -148,7 +148,22 @@ test('remote Git resolves over HTTP and offline mode makes no request', async t 
   await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
   let report = await check({ ...f.options, offline: true }); assert.equal(report.skills[0].status, 'unknown'); assert.equal(requests, 0);
   report = await check(f.options); assert.equal(report.skills[0].status, 'update_available'); assert.ok(requests > 0);
-  const { diffSkill } = await import('../dist/index.js'); assert.match((await diffSkill('one', f.options)).patch, /remote update/);
+  const { diffSkill, plan } = await import('../dist/index.js'); assert.match((await diffSkill('one', f.options)).patch, /remote update/);
+  // Exercise the documented public API against a real lockfile in a separate project.
+  await mkdir(path.join(repo, 'skills', 'two'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'other skill')); git('add', '.'); git('commit', '-m', 'add second');
+  const branch = git('symbolic-ref', '--short', 'HEAD').trim(); const managed = path.join(f.root, 'managed'); await mkdir(managed);
+  const sdk = await import('skills'); const install = await sdk.installSkills(uri, { cwd: managed, ref: branch, scope: 'project', agents: ['claude-code'], skills: ['one', 'two'], mode: 'copy', telemetry: false, duplicates: 'error', symlinks: 'reject' }); assert.equal(install.failed.length, 0);
+  const managedOne = path.join(managed, '.claude', 'skills', 'one'); const managedTwo = path.join(managed, '.claude', 'skills', 'two'); const managedDigest = await digestSkill(managedOne); const other = await readFile(path.join(managedTwo, 'SKILL.md'), 'utf8');
+  const lockFile = path.join(managed, 'skills-lock.json'); const originalLock = await readFile(lockFile);
+  await writeFile(path.join(managed, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.claude/skills/one', uri, ref: branch, relativePath: 'skills/one', baselineDigest: managedDigest }] }));
+  await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'later update')); git('add', '.'); git('commit', '-m', 'change one');
+  const options = { cwd: managed, home: f.home, project: true, stateDir: path.join(f.root, 'managed-state') }; const reviewed = await plan(['one'], options); const [managedSkill] = (await list(options)).filter(item => item.name === 'one');
+  const { stageManagedProject } = await import('../dist/managed-staging.js'); const staged = await stageManagedProject(managedSkill, reviewed.items[0], originalLock, 'copy');
+  assert.match(staged.files.get('SKILL.md').toString(), /later update/); assert.notDeepEqual(staged.lockData, originalLock);
+  assert.deepEqual(await readFile(lockFile), originalLock); assert.equal(await digestSkill(managedOne), managedDigest); assert.equal(await readFile(path.join(managedTwo, 'SKILL.md'), 'utf8'), other);
+  await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'branch moved')); git('add', '.'); git('commit', '-m', 'move branch');
+  await assert.rejects(stageManagedProject(managedSkill, reviewed.items[0], originalLock, 'copy'), /reviewed commit/);
+  assert.deepEqual(await readFile(lockFile), originalLock); assert.equal(await digestSkill(managedOne), managedDigest);
 });
 
 test('plans freeze reviewed commits and block locally modified skills', async t => {
