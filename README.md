@@ -1,6 +1,6 @@
 # update-skills
 
-An early, read-only foundation for reviewing installed agent skills. Requires Node.js 22.20 or later.
+An early CLI and TypeScript library for reviewing and selectively updating installed agent skills. Requires Node.js 22.20 or later.
 
 ```sh
 npm ci
@@ -36,6 +36,8 @@ Git repositories can be reviewed using an explicit source record in `.update-ski
 
 `check` compares the resolved Git subtree against installed content; `diff example` displays a bounded unified diff. HTTPS, HTTP, SSH and local Git sources are supported. Remote fetches use temporary repositories and a time and approximate disk limit. Offline mode does not fetch remote sources; no persistent candidate cache is available yet. Unresolvable or untracked sources report unknown, and `check` exits 3 if any source is unknown.
 
-This is **not a V1 release**. Remote Git resolution, interactive review, update application and recovery, and the optional scanner and similarity adapters are not implemented. `update` fails closed. No skill code is executed, no content is uploaded, and no installed files are changed. Internal symlinks and oversized skills are marked unsupported. The audit rules are incomplete and cannot establish that a skill is safe.
+Use `update --only example --dry-run` to inspect a plan, then `update --only example` to apply it. An interactive terminal can select updates and confirm the displayed plan. For unattended updates, provide `--only` or `--all --yes`. Application checks the installation and candidate again, stages via the pinned skills CLI, backs up the installation, verifies the resulting digest, and attempts recovery if application fails. Baselines and retained backups live in the local state directory.
+
+This is **not a V1 release**. The current backend rejects skills with executable files; scanner coverage, provenance interoperability, reporting, recovery tooling, and other PRD features remain incomplete. The built-in scanner cannot establish that a skill is safe. No skill code is executed or uploaded during inspection. Internal symlinks and oversized skills are marked unsupported.
 
 The CLI emits a versioned JSON envelope with `status` and `errors`; its current shape is provisional and is not yet the PRD's published report schema. Do not use this early implementation as a security or CI release gate.
