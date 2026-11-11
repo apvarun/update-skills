@@ -512,3 +512,30 @@ test('global unmanaged skills can update while global skills-managed installs st
   config.sources.push({ path: secondDir, uri: repo, ref: 'HEAD', relativePath: 'skills/two', baselineDigest: secondDigest }); await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
   const blocked = await client.apply(await client.plan(['two'])); assert.equal(blocked[0].status, 'blocked'); assert.match(blocked[0].error, /global skills lockfile/); assert.equal(await digestSkill(secondDir), secondDigest);
 });
+
+test('transaction backs up and verifies related metadata with the skill', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js'); const { createHash } = await import('node:crypto');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const content = skill('one', 'approved'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), content); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed); const metadata = path.join(f.cwd, 'fixture-lock.json'); await writeFile(metadata, 'before');
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir }; const review = await plan(['one'], options); const digest = value => `sha256:${createHash('sha256').update(value).digest('hex')}`;
+  const backend = { id: 'fixture', async supports() { return { supported: true, metadataPaths: [metadata] }; }, async apply() { throw new Error('unused'); }, async prepare(_item, info) { return { metadata: [{ path: metadata, beforeDigest: digest('before'), after: Buffer.from('after') }], async apply() { await writeFile(path.join(info.canonicalPath, 'SKILL.md'), content); } }; } };
+  const result = await applyPlanWithBackend(review, backend, options); assert.equal(result[0].status, 'updated'); assert.equal(await readFile(metadata, 'utf8'), 'after');
+  const events = (await readFile(path.join(stateDir, 'operations.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(events[0].metadata[0].beforeDigest, digest('before')); assert.equal(await readFile(events[0].metadata[0].backupPath, 'utf8'), 'before');
+});
+
+test('metadata changed during application is preserved while skill rollback is attempted', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js'); const { createHash } = await import('node:crypto');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const content = skill('one', 'approved'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), content); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed); const metadata = path.join(f.cwd, 'fixture-lock.json'); await writeFile(metadata, 'before');
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir }; const review = await plan(['one'], options); const before = `sha256:${createHash('sha256').update('before').digest('hex')}`;
+  const backend = { id: 'fixture', async supports() { return { supported: true, metadataPaths: [metadata] }; }, async apply() {}, async prepare(_item, info) { return { metadata: [{ path: metadata, beforeDigest: before, after: Buffer.from('after') }], async apply() { await writeFile(path.join(info.canonicalPath, 'SKILL.md'), content); await writeFile(metadata, 'concurrent edit'); } }; } };
+  const result = await applyPlanWithBackend(review, backend, options); assert.equal(result[0].status, 'failed'); assert.match(result[0].error, /incomplete/);
+  assert.equal(await readFile(metadata, 'utf8'), 'concurrent edit'); assert.equal(await digestSkill(installed), baselineDigest);
+});

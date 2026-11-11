@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { list, digestSkill, type ListOptions, type SkillInstallation } from './index.js';
 import { acquireWriteLocks } from './locks.js';
+import { metadataDigest, readMetadata, replaceMetadata } from './metadata.js';
 import { appendOperation, defaultStateDir, recordBaseline, type OperationEvent } from './state.js';
 import { plan, UpdatePlanSchema, type UpdatePlan, type UpdatePlanItem } from './plan.js';
 
@@ -13,9 +14,11 @@ export interface UpdateResult {
   error?: string;
 }
 /** Implementations are trusted code and must limit writes to the given installation. */
+export interface PreparedUpdate { metadata: { path: string; beforeDigest: string; after: Buffer }[]; apply(): Promise<void> }
 export interface UpdateBackend {
   id: string;
-  supports(item: UpdatePlanItem, skill: SkillInstallation): Promise<{ supported: boolean; reason?: string }>;
+  supports(item: UpdatePlanItem, skill: SkillInstallation): Promise<{ supported: boolean; reason?: string; metadataPaths?: string[] }>;
+  prepare?(item: UpdatePlanItem, skill: SkillInstallation): Promise<PreparedUpdate>;
   apply(item: UpdatePlanItem, skill: SkillInstallation): Promise<void>;
 }
 export interface ApplyOptions extends ListOptions { stateDir?: string }
@@ -34,46 +37,75 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
   const stateDir = options.stateDir ?? defaultStateDir(options.home);
   const discovery = { ...options, stateDir };
   const inventory = await list(discovery);
-  const available: { item: UpdatePlanItem; skill: SkillInstallation }[] = [];
+  const available: { item: UpdatePlanItem; skill: SkillInstallation; metadataPaths: string[] }[] = [];
   for (const item of eligible) {
     const skill = inventory.find(value => value.id === item.skillId);
     if (!skill) { results.push({ skillId: item.skillId, status: 'blocked', beforeDigest: item.installedDigest, error: 'Installation no longer exists.' }); continue; }
     const support = await backend.supports(item, skill);
     if (!support.supported) { results.push({ skillId: item.skillId, status: 'blocked', beforeDigest: item.installedDigest, error: support.reason ?? 'Backend does not support this installation.' }); continue; }
-    available.push({ item, skill });
+    const metadataPaths = (support.metadataPaths ?? []).map(file => path.resolve(file)).sort();
+    if (new Set(metadataPaths).size !== metadataPaths.length) throw new Error('Duplicate metadata paths.');
+    available.push({ item, skill, metadataPaths });
   }
   if (!available.length) return results;
   const root = path.resolve(stateDir);
-  const release = await acquireWriteLocks(root, available.map(({ skill }) => skill.canonicalPath));
+  const release = await acquireWriteLocks(root, available.flatMap(({ skill, metadataPaths }) => [skill.canonicalPath, ...metadataPaths]));
   try {
     // Re-run policy and resolve the branch inside the lock; a supplied plan cannot
     // turn an untracked, modified, or newly blocked installation into an update.
     const fresh = await plan(available.map(({ item }) => item.skillId), discovery);
-    for (const { item, skill } of available) {
+    for (const { item, skill, metadataPaths } of available) {
       const checked = fresh.items.find(value => value.skillId === item.skillId);
       if (!checked || checked.decision !== 'selected' || fresh.policyHash !== approved.policyHash || checked.installedDigest !== item.installedDigest || checked.candidateDigest !== item.candidateDigest || checked.source.commit !== item.source.commit || JSON.stringify(checked.source) !== JSON.stringify(item.source)) {
         results.push({ skillId: item.skillId, status: 'blocked', beforeDigest: item.installedDigest, error: 'Installation, policy, or reviewed candidate changed; create a new plan.' }); continue;
+      }
+      const support = await backend.supports(item, skill);
+      if (!support.supported || JSON.stringify((support.metadataPaths ?? []).map(file => path.resolve(file)).sort()) !== JSON.stringify(metadataPaths)) {
+        results.push({ skillId: item.skillId, status: 'blocked', beforeDigest: item.installedDigest, error: 'Backend support or metadata scope changed; create a new plan.' }); continue;
       }
       const beforeDigest = await digestSkill(skill.canonicalPath);
       if (beforeDigest !== item.installedDigest) { results.push({ skillId: item.skillId, status: 'blocked', beforeDigest, error: 'Installation changed before backup.' }); continue; }
       const backup = path.join(root, 'backups', approved.planId, item.skillId.replace(/[^a-zA-Z0-9_-]/g, '_'));
       let backedUp = false;
       let started = false;
+      let metadataWritten = 0;
+      let metadata: NonNullable<OperationEvent['metadata']> = [];
+      let prepared: PreparedUpdate | undefined;
       let result: UpdateResult;
-      const event = (phase: OperationEvent['phase']): OperationEvent => ({ schemaVersion: 1, operationId: approved.planId, skillId: item.skillId, timestamp: new Date().toISOString(), phase, canonicalPath: skill.canonicalPath, backupPath: backup, beforeDigest, candidateDigest: item.candidateDigest });
+      const event = (phase: OperationEvent['phase']): OperationEvent => ({ schemaVersion: 1, operationId: approved.planId, skillId: item.skillId, timestamp: new Date().toISOString(), phase, canonicalPath: skill.canonicalPath, backupPath: backup, beforeDigest, candidateDigest: item.candidateDigest, ...(metadata.length ? { metadata } : {}) });
       try {
+        prepared = backend.prepare ? await backend.prepare(item, skill) : undefined;
+        const changes = prepared?.metadata ?? [];
+        if (JSON.stringify(changes.map(change => path.resolve(change.path)).sort()) !== JSON.stringify(metadataPaths)) throw new Error('Prepared metadata scope changed.');
+        metadata = [];
+        for (const [index, change] of changes.entries()) {
+          if (change.after.length > 10_000_000) throw new Error('Prepared metadata exceeds size limit.');
+          const file = path.resolve(change.path); const current = await readMetadata(file);
+          if (metadataDigest(current.content) !== change.beforeDigest) throw new Error('Metadata changed before backup.');
+          metadata.push({ path: file, backupPath: `${backup}.metadata-${index}`, beforeDigest: change.beforeDigest, afterDigest: metadataDigest(change.after), mode: current.mode });
+        }
         await fs.mkdir(path.dirname(backup), { recursive: true, mode: 0o700 });
         // Preserve the state that informed this operation alongside the skill backup.
         try { await fs.copyFile(path.join(root, 'baselines.json'), `${backup}.baselines.json`, 1); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        for (const entry of metadata) {
+          const current = await readMetadata(entry.path);
+          if (metadataDigest(current.content) !== entry.beforeDigest) throw new Error('Metadata changed during backup.');
+          await fs.writeFile(entry.backupPath, current.content, { flag: 'wx', mode: 0o600 });
+        }
         await fs.cp(skill.canonicalPath, backup, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
         if (await digestSkill(backup) !== item.installedDigest || await digestSkill(skill.canonicalPath) !== item.installedDigest) throw new Error('Installation changed during backup.');
         await appendOperation(root, event('started'));
         started = true;
         backedUp = true;
-        await backend.apply(item, skill);
+        if (prepared) await prepared.apply(); else await backend.apply(item, skill);
         const afterDigest = await digestSkill(skill.canonicalPath);
         if (afterDigest !== item.candidateDigest) throw new Error('Installed content does not match the approved candidate.');
+        for (const [index, entry] of metadata.entries()) {
+          await replaceMetadata(entry.path, entry.beforeDigest, prepared!.metadata[index]!.after, entry.mode);
+          metadataWritten++;
+          if (metadataDigest((await readMetadata(entry.path)).content) !== entry.afterDigest) throw new Error('Applied metadata does not match the reviewed update.');
+        }
         if (!skill.baselineDigest) throw new Error('Missing verified baseline');
         const config = await (await import('./config.js')).loadConfig({ cwd: discovery.cwd, home: discovery.home });
         const provenance = config.sources?.find(source => source.uri === skill.source.uri && source.relativePath === skill.source.relativePath && source.ref === skill.source.ref && (path.resolve(discovery.cwd ?? process.cwd(), source.path) === skill.canonicalPath || skill.aliases.includes(path.resolve(discovery.cwd ?? process.cwd(), source.path))));
@@ -83,12 +115,26 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
       } catch {
         if (!backedUp) result = { skillId: item.skillId, status: 'failed', beforeDigest, error: 'Backup, operation log, or verification failed before application.' };
         else {
+          let recoveryFailed = false;
+          for (const entry of metadata.slice(0, metadataWritten).reverse()) {
+            try {
+              const saved = await readMetadata(entry.backupPath);
+              if (metadataDigest(saved.content) !== entry.beforeDigest) throw new Error('Metadata backup differs.');
+              await replaceMetadata(entry.path, entry.afterDigest, saved.content, entry.mode);
+            } catch { recoveryFailed = true; }
+          }
+          for (const entry of metadata.slice(metadataWritten)) {
+            try { if (metadataDigest((await readMetadata(entry.path)).content) !== entry.beforeDigest) recoveryFailed = true; }
+            catch { recoveryFailed = true; }
+          }
           try {
             await fs.rm(skill.canonicalPath, { recursive: true, force: true });
             await fs.cp(backup, skill.canonicalPath, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
             if (await digestSkill(skill.canonicalPath) !== beforeDigest) throw new Error('Restored digest differs');
-            result = { skillId: item.skillId, status: 'rolled_back', beforeDigest, error: 'Application or verification failed; backup restored.' };
-          } catch { result = { skillId: item.skillId, status: 'failed', beforeDigest, error: `Application failed and recovery failed; backup retained at ${backup}` }; }
+          } catch { recoveryFailed = true; }
+          result = recoveryFailed
+            ? { skillId: item.skillId, status: 'failed', beforeDigest, error: `Application failed and recovery was incomplete; backup retained at ${backup}` }
+            : { skillId: item.skillId, status: 'rolled_back', beforeDigest, error: 'Application or verification failed; backup restored.' };
         }
       }
       if (started) {

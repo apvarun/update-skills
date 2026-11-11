@@ -44,6 +44,7 @@ export interface OperationEvent {
   backupPath: string;
   beforeDigest: string;
   candidateDigest: string;
+  metadata?: { path: string; backupPath: string; beforeDigest: string; afterDigest: string; mode: number }[];
 }
 /** Append one local event under the write-session lock; no skill contents are logged. */
 export async function appendOperation(root: string, event: OperationEvent): Promise<void> {
@@ -54,7 +55,7 @@ export async function appendOperation(root: string, event: OperationEvent): Prom
   finally { await handle.close(); }
 }
 
-const EventSchema = z.object({ schemaVersion: z.literal(1), operationId: z.uuid(), skillId: z.string().regex(/^skill:[a-f0-9]{24}$/), timestamp: z.iso.datetime(), phase: z.enum(['started', 'updated', 'rolled_back', 'failed', 'recovered']), canonicalPath: z.string(), backupPath: z.string(), beforeDigest: Digest, candidateDigest: Digest }).strict();
+const EventSchema = z.object({ schemaVersion: z.literal(1), operationId: z.uuid(), skillId: z.string().regex(/^skill:[a-f0-9]{24}$/), timestamp: z.iso.datetime(), phase: z.enum(['started', 'updated', 'rolled_back', 'failed', 'recovered']), canonicalPath: z.string(), backupPath: z.string(), beforeDigest: Digest, candidateDigest: Digest, metadata: z.array(z.object({ path: z.string(), backupPath: z.string(), beforeDigest: Digest, afterDigest: Digest, mode: z.number().int().min(0).max(0o777) }).strict()).optional() }).strict();
 export async function readOperations(root: string): Promise<OperationEvent[]> {
   const file = path.join(root, 'operations.jsonl');
   const stat = await fs.stat(file); if (stat.size > 10_000_000) throw new Error('Operation log exceeds the recovery limit.');
