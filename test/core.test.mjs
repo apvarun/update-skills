@@ -65,3 +65,19 @@ test('explicit provenance distinguishes clean and modified installations', async
   let [item] = await list(f.options); assert.equal(item.state, 'tracked'); assert.equal(item.source.relativePath, 'skills/one');
   await writeFile(path.join(a, 'extra'), 'local change'); [item] = await list(f.options); assert.equal(item.state, 'modified');
 });
+
+test('local Git checks skill subtree rather than repository commits', async t => {
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true });
+  const content = skill('one'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), content);
+  git('add', '.'); git('commit', '-m', 'initial');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  await writeFile(path.join(repo, 'unrelated'), 'change'); git('add', '.'); git('commit', '-m', 'unrelated');
+  let report = await check({ ...f.options, offline: true }); assert.equal(report.skills[0].status, 'up_to_date');
+  await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'new content')); git('add', '.'); git('commit', '-m', 'skill change');
+  report = await check(f.options); assert.equal(report.skills[0].status, 'update_available'); assert.equal(report.skills[0].changedFiles[0].path, 'SKILL.md');
+  git('update-ref', '-d', 'HEAD'); report = await check(f.options); assert.equal(report.skills[0].status, 'unknown');
+});

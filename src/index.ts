@@ -23,7 +23,7 @@ export const DedupeOptionsSchema = ListOptionsSchema.extend({ exact: z.boolean()
 export type DedupeOptions = z.infer<typeof DedupeOptionsSchema>;
 export const FindingSchema = z.object({ id: z.string(), skillId: z.string(), severity: SeveritySchema, kind: z.literal('static_rule'), title: z.string(), explanation: z.string(), source: z.string(), confidence: z.enum(['high', 'medium', 'low']), introducedByUpdate: z.boolean().nullable(), evidence: z.object({ file: z.string(), line: z.number(), ruleId: z.string() }).optional() });
 export type SecurityFinding = z.infer<typeof FindingSchema>;
-export const CheckReportSchema = z.object({ skills: z.array(z.object({ skillId: z.string(), status: z.literal('unknown'), updateAvailable: z.null(), reason: z.string() })), errors: z.array(z.string()) });
+export const CheckReportSchema = z.object({ skills: z.array(z.object({ skillId: z.string(), status: z.enum(['unknown', 'update_available', 'up_to_date', 'unsupported']), updateAvailable: z.boolean().nullable(), reason: z.string().optional(), candidateDigest: z.string().optional(), candidateCommit: z.string().optional(), changedFiles: z.array(z.object({ path: z.string(), type: z.enum(['added', 'modified', 'deleted']), beforeDigest: z.string().optional(), afterDigest: z.string().optional(), isBinary: z.boolean() })).optional() })), errors: z.array(z.string()) });
 export type CheckReport = z.infer<typeof CheckReportSchema>;
 export const AuditReportSchema = z.object({ findings: z.array(FindingSchema), errors: z.array(z.string()), scannerStatus: z.enum(['complete', 'unknown']) });
 export type AuditReport = z.infer<typeof AuditReportSchema>;
@@ -123,9 +123,22 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
 }
 
 export async function check(options: CheckOptions = {}): Promise<CheckReport> {
-  const { offline: _offline, ...discovery } = CheckOptionsSchema.parse(options);
+  const { offline, ...discovery } = CheckOptionsSchema.parse(options);
   const skills = await list(discovery);
-  return { skills: skills.map(skill => ({ skillId: skill.id, status: 'unknown' as const, updateAvailable: null, reason: 'Trusted provenance and candidate resolution are not available.' })), errors: [] };
+  const { resolveLocalGit } = await import('./sources.js');
+  const results: CheckReport['skills'] = [];
+  for (const skill of skills) {
+    if (skill.state === 'unsupported') { results.push({ skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installed content is unsupported.' }); continue; }
+    if (!skill.source.uri) { results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Trusted provenance is unavailable.' }); continue; }
+    try {
+      const candidate = await resolveLocalGit(skill);
+      const updateAvailable = candidate.candidateDigest !== skill.installedDigest;
+      results.push({ skillId: skill.id, status: updateAvailable ? 'update_available' : 'up_to_date', updateAvailable, candidateDigest: candidate.candidateDigest, candidateCommit: candidate.commit, changedFiles: candidate.changedFiles });
+    } catch {
+      results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: offline ? 'No offline candidate is available.' : 'Source resolution failed or source type is unsupported.' });
+    }
+  }
+  return { skills: results, errors: [] };
 }
 
 const rules = [
@@ -164,3 +177,6 @@ export function createClient(defaults: ListOptions = {}) {
 }
 export { ConfigSchema, loadConfig } from './config.js';
 export type { Config, SourceConfig } from './config.js';
+
+export { resolveLocalGit } from './sources.js';
+export type { FileChange, ResolvedCandidate } from './sources.js';
