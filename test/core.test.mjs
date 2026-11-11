@@ -231,3 +231,26 @@ test('successful transactions persist a clean baseline without editing project c
   assert.equal(await readFile(configFile, 'utf8'), configuration);
   await writeFile(path.join(installed, 'extra'), 'local change'); assert.equal((await list(options))[0].state, 'modified');
 });
+
+test('SDK applies only two selected candidates and records both baselines', async t => {
+  const { createClient } = await import('../dist/index.js');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  const sources = []; const originals = [];
+  for (let i = 0; i < 5; i++) {
+    const name = `skill-${i}`; const dir = path.join(repo, 'skills', name); await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'SKILL.md'), skill(name, `upstream ${i}`));
+    const installed = await add(f, name, name, `original ${i}`); originals.push(installed);
+    sources.push({ path: `.agents/skills/${name}`, uri: repo, ref: 'HEAD', relativePath: `skills/${name}`, baselineDigest: await digestSkill(installed) });
+  }
+  git('add', '.'); git('commit', '-m', 'candidates');
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources }));
+  const client = createClient({ ...f.options, stateDir }); const review = await client.plan(['skill-1', 'skill-3']);
+  const results = await client.apply(review); assert.deepEqual(results.map(result => result.status), ['updated', 'updated']);
+  for (let i = 0; i < 5; i++) {
+    const text = await readFile(path.join(originals[i], 'SKILL.md'), 'utf8');
+    assert.match(text, new RegExp(i === 1 || i === 3 ? `upstream ${i}` : `original ${i}`));
+  }
+  assert.ok((await client.list()).every(item => item.state === 'tracked'));
+});

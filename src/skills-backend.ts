@@ -50,3 +50,54 @@ export async function stageWithSkills(skill: SkillInstallation, candidate: Resol
     return files;
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 }
+
+/** Create the verified backend used by the SDK and CLI transaction runner. */
+export function createSkillsBackend(options: import('./index.js').ListOptions = {}): import('./transaction.js').UpdateBackend {
+  return {
+    id: `skills-cli@${supportedVersion}`,
+    async supports(item, skill) {
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name)) return { supported: false, reason: 'Skill name is unsupported by the backend.' };
+      try {
+        await probeSkillsBackend();
+        if (!item.source.commit) return { supported: false, reason: 'A reviewed commit is required.' };
+        const { resolveCandidate } = await import('./sources.js');
+        const { loadConfig } = await import('./config.js');
+        const config = await loadConfig({ cwd: options.cwd, home: options.home });
+        const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
+        if (candidate.commit !== item.source.commit || candidate.candidateDigest !== item.candidateDigest) return { supported: false, reason: 'The approved candidate is unavailable or changed.' };
+        if (candidate.executableFiles.length) return { supported: false, reason: 'Executable candidates are not yet supported.' };
+        if (process.platform !== 'win32') for (const file of await manifest(skill.canonicalPath)) {
+          if (((await fs.stat(path.join(skill.canonicalPath, ...file.path.split('/')))).mode & 0o111) !== 0) return { supported: false, reason: 'Executable files are not yet supported by the backend.' };
+        }
+        return { supported: true };
+      } catch { return { supported: false, reason: 'The pinned skills backend is unavailable or incompatible.' }; }
+    },
+    async apply(item, skill) {
+      const { resolveCandidate } = await import('./sources.js');
+      const { loadConfig } = await import('./config.js');
+      const config = await loadConfig({ cwd: options.cwd, home: options.home });
+      if (!item.source.commit) throw new Error('A reviewed commit is required');
+      const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
+      if (candidate.commit !== item.source.commit || candidate.candidateDigest !== item.candidateDigest) throw new Error('Candidate differs from the approved plan');
+      if (candidate.executableFiles.length) throw new Error('Executable candidates are not yet supported');
+      const staged = await stageWithSkills(skill, candidate);
+      if (await digestSkill(skill.canonicalPath) !== item.installedDigest) throw new Error('Installation changed before application');
+      const old = await manifest(skill.canonicalPath);
+      for (const file of old) await fs.unlink(path.join(skill.canonicalPath, ...file.path.split('/')));
+      const directories = new Set<string>();
+      for (const file of old) {
+        let dir = path.posix.dirname(file.path);
+        while (dir !== '.') { directories.add(dir); dir = path.posix.dirname(dir); }
+      }
+      for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
+        try { await fs.rmdir(path.join(skill.canonicalPath, ...dir.split('/'))); }
+        catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
+      }
+      for (const [name, content] of staged) {
+        const file = path.join(skill.canonicalPath, ...name.split('/'));
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, content, { flag: 'wx' });
+      }
+    }
+  };
+}

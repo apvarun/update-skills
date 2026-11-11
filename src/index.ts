@@ -213,7 +213,7 @@ export async function dedupe(options: DedupeOptions = {}): Promise<DedupeReport>
   return { groups: [...groups.entries()].filter(([, items]) => items.length > 1).map(([digest, items]) => ({ digest, skills: items })).sort((a, b) => compare(a.digest, b.digest)), errors: similar ? ['Similarity analysis is not implemented.'] : [] };
 }
 export function createClient(defaults: ListOptions = {}) {
-  return { list: (options: ListOptions = {}) => list({ ...defaults, ...options }), check: (options: CheckOptions = {}) => check({ ...defaults, ...options }), audit: (options: AuditOptions = {}) => audit({ ...defaults, ...options }), dedupe: (options: DedupeOptions = {}) => dedupe({ ...defaults, ...options }), plan: async (ids: string[]) => (await import('./plan.js')).plan(ids, defaults) };
+  return { list: (options: ListOptions = {}) => list({ ...defaults, ...options }), check: (options: CheckOptions = {}) => check({ ...defaults, ...options }), audit: (options: AuditOptions = {}) => audit({ ...defaults, ...options }), dedupe: (options: DedupeOptions = {}) => dedupe({ ...defaults, ...options }), plan: async (ids: string[]) => (await import('./plan.js')).plan(ids, defaults), apply: async (review: import('./plan.js').UpdatePlan) => (await import('./transaction.js')).applyPlanWithBackend(review, (await import('./skills-backend.js')).createSkillsBackend(defaults), defaults) };
 }
 export { ConfigSchema, loadConfig } from './config.js';
 export type { Config, SourceConfig } from './config.js';
@@ -227,4 +227,4 @@ export { plan, UpdatePlanSchema, UpdatePlanItemSchema } from './plan.js';
 export type { UpdatePlan, UpdatePlanItem } from './plan.js';
 export { applyPlanWithBackend } from './transaction.js';
 export type { UpdateBackend, UpdateResult, ApplyOptions } from './transaction.js';
-export { probeSkillsBackend, stageWithSkills } from './skills-backend.js';
+export { probeSkillsBackend, stageWithSkills, createSkillsBackend } from './skills-backend.js';
