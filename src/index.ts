@@ -149,7 +149,7 @@ const rules = [
   { id: 'SEC004', severity: 'medium' as const, title: 'Possible instruction override', pattern: /\bignore\b.{0,80}\b(?:system|developer|previous)\s+(?:instructions|rules)\b/i },
   { id: 'SEC009', severity: 'low' as const, title: 'Credential store referenced', pattern: /(?:\.ssh\/(?:id_|config)|\.aws\/credentials|\.npmrc|\.env\b)/i }
 ];
-function scanText(skillId: string, file: string, bytes: Buffer, introducedByUpdate: boolean | null): SecurityFinding[] {
+export function scanText(skillId: string, file: string, bytes: Buffer, introducedByUpdate: boolean | null): SecurityFinding[] {
   if (bytes.includes(0)) return [];
   const findings: SecurityFinding[] = [];
   const lines = bytes.toString('utf8').split(/\r?\n/);
@@ -208,7 +208,7 @@ export async function dedupe(options: DedupeOptions = {}): Promise<DedupeReport>
   return { groups: [...groups.entries()].filter(([, items]) => items.length > 1).map(([digest, items]) => ({ digest, skills: items })).sort((a, b) => compare(a.digest, b.digest)), errors: similar ? ['Similarity analysis is not implemented.'] : [] };
 }
 export function createClient(defaults: ListOptions = {}) {
-  return { list: (options: ListOptions = {}) => list({ ...defaults, ...options }), check: (options: CheckOptions = {}) => check({ ...defaults, ...options }), audit: (options: AuditOptions = {}) => audit({ ...defaults, ...options }), dedupe: (options: DedupeOptions = {}) => dedupe({ ...defaults, ...options }) };
+  return { list: (options: ListOptions = {}) => list({ ...defaults, ...options }), check: (options: CheckOptions = {}) => check({ ...defaults, ...options }), audit: (options: AuditOptions = {}) => audit({ ...defaults, ...options }), dedupe: (options: DedupeOptions = {}) => dedupe({ ...defaults, ...options }), plan: async (ids: string[]) => (await import('./plan.js')).plan(ids, defaults) };
 }
 export { ConfigSchema, loadConfig } from './config.js';
 export type { Config, SourceConfig } from './config.js';
@@ -217,3 +217,6 @@ export { resolveLocalGit, resolveCandidate } from './sources.js';
 export type { FileChange, ResolvedCandidate } from './sources.js';
 export { diffSkill, selectSkill } from './diff.js';
 export type { SkillDiff } from './diff.js';
+
+export { plan, UpdatePlanSchema, UpdatePlanItemSchema } from './plan.js';
+export type { UpdatePlan, UpdatePlanItem } from './plan.js';
