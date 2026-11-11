@@ -148,21 +148,54 @@ const rules = [
   { id: 'SEC004', severity: 'medium' as const, title: 'Possible instruction override', pattern: /\bignore\b.{0,80}\b(?:system|developer|previous)\s+(?:instructions|rules)\b/i },
   { id: 'SEC009', severity: 'low' as const, title: 'Credential store referenced', pattern: /(?:\.ssh\/(?:id_|config)|\.aws\/credentials|\.npmrc|\.env\b)/i }
 ];
+function scanText(skillId: string, file: string, bytes: Buffer, introducedByUpdate: boolean | null): SecurityFinding[] {
+  if (bytes.includes(0)) return [];
+  const findings: SecurityFinding[] = [];
+  const lines = bytes.toString('utf8').split(/\r?\n/);
+  for (const [index, line] of lines.entries()) for (const rule of rules) if (rule.pattern.test(line)) findings.push({ id: `${rule.id}:${hash(`${skillId}\0${file}\0${index}`).slice(0, 12)}`, skillId, severity: rule.severity, kind: 'static_rule', title: rule.title, explanation: 'Heuristic match; inspect the referenced line in context. This is not a confirmed vulnerability.', source: 'builtin', confidence: 'low', introducedByUpdate, evidence: { file, line: index + 1, ruleId: rule.id } });
+  return findings;
+}
 export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
   const { scanner = 'builtin', changed, ...discovery } = AuditOptionsSchema.parse(options);
-  if (scanner !== 'builtin' || changed) return { findings: [], errors: [scanner !== 'builtin' ? 'External scanner integration is not supported.' : 'Candidate auditing is not available.'], scannerStatus: 'unknown' };
+  if (scanner !== 'builtin') return { findings: [], errors: ['External scanner integration is not supported.'], scannerStatus: 'unknown' };
   const skills = await list(discovery); const findings: SecurityFinding[] = []; const errors: string[] = [];
+  const { resolveLocalGit } = await import('./sources.js');
   for (const skill of skills) {
     if (skill.state === 'unsupported') { errors.push(`Cannot inspect ${skill.id}: unsupported content`); continue; }
     try {
-      for (const file of await manifest(skill.canonicalPath)) {
-        if (file.size > 1_000_000) { errors.push(`File too large to scan in ${skill.id}`); continue; }
-        const bytes = await fs.readFile(path.join(skill.canonicalPath, ...file.path.split('/')));
-        if (bytes.includes(0)) continue;
-        const lines = bytes.toString('utf8').split(/\r?\n/);
-        for (const [index, line] of lines.entries()) for (const rule of rules) if (rule.pattern.test(line)) findings.push({ id: `${rule.id}:${hash(`${skill.id}\0${file.path}\0${index}`).slice(0, 12)}`, skillId: skill.id, severity: rule.severity, kind: 'static_rule', title: rule.title, explanation: 'Heuristic match; inspect the referenced line in context. This is not a confirmed vulnerability.', source: 'builtin', confidence: 'low', introducedByUpdate: null, evidence: { file: file.path, line: index + 1, ruleId: rule.id } });
+      if (changed) {
+        const candidate = await resolveLocalGit(skill);
+        for (const change of candidate.changedFiles) {
+          const bytes = candidate.files.get(change.path);
+          if (!bytes) continue;
+          if (bytes.length > 1_000_000) { errors.push(`File too large to scan in ${skill.id}`); continue; }
+          const oldLines = new Map<string, number>();
+          if (change.beforeDigest) {
+            const old = await fs.readFile(path.join(skill.canonicalPath, ...change.path.split('/')));
+            if (hash(old) !== change.beforeDigest) throw new Error('Installed file changed during scan');
+            for (const line of old.toString('utf8').split(/\r?\n/)) oldLines.set(line, (oldLines.get(line) ?? 0) + 1);
+          }
+          const lines = bytes.toString('utf8').split(/\r?\n/);
+          const existingLines = new Set<number>();
+          lines.forEach((line, index) => {
+            const remaining = oldLines.get(line) ?? 0;
+            if (remaining > 0) { existingLines.add(index); oldLines.set(line, remaining - 1); }
+          });
+          for (const finding of scanText(skill.id, change.path, bytes, true)) {
+            const line = finding.evidence?.line;
+            finding.introducedByUpdate = line === undefined ? null : !existingLines.has(line - 1);
+            findings.push(finding);
+          }
+        }
+      } else {
+        for (const file of await manifest(skill.canonicalPath)) {
+          if (file.size > 1_000_000) { errors.push(`File too large to scan in ${skill.id}`); continue; }
+          const bytes = await fs.readFile(path.join(skill.canonicalPath, ...file.path.split('/')));
+          if (hash(bytes) !== file.digest) throw new Error('Installed file changed during scan');
+          findings.push(...scanText(skill.id, file.path, bytes, null));
+        }
       }
-    } catch { errors.push(`Could not inspect ${skill.id}`); }
+    } catch { errors.push(`Could not inspect ${skill.id}${changed ? ' candidate' : ''}`); }
   }
   return { findings, errors, scannerStatus: errors.length ? 'unknown' : 'complete' };
 }
