@@ -70,7 +70,7 @@ export async function digestSkill(root: string): Promise<string> {
   return `sha256:${hash(JSON.stringify(files.map(f => [f.path, f.executable ? 'executable' : 'file', f.digest])))}`;
 }
 
-function metadata(text: string): { name: string; description: string } | null {
+export function parseSkillMetadata(text: string): { name: string; description: string } | null {
   const match = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
   if (!match || Buffer.byteLength(match[1] ?? '') > 65536) return null;
   try {
@@ -114,7 +114,7 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
         text = await fs.readFile(file, 'utf8');
       }
       catch (e) { if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) continue; throw e; }
-      const data = metadata(text);
+      const data = parseSkillMetadata(text);
       if (!data) continue;
       const existing = found.get(canonical);
       if (existing) { if (!existing.aliases.includes(alias)) existing.aliases.push(alias); if (!existing.agents.includes(root.agent)) existing.agents.push(root.agent); continue; }
@@ -193,7 +193,11 @@ export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
           findings.push(...scanText(skill.id, file.path, bytes, null));
         }
       }
-    } catch { errors.push(`Could not inspect ${skill.id}${changed ? ' candidate' : ''}`); }
+    } catch (error) {
+      const { UnsafeCandidateError } = await import('./sources.js');
+      if (error instanceof UnsafeCandidateError) findings.push({ id: `SEC008:${hash(`${skill.id}\0${error.file}`).slice(0, 12)}`, skillId: skill.id, severity: 'high', kind: 'static_rule', title: 'Unsafe candidate path or symlink', explanation: 'Candidate content contains an unsafe path or symlink and cannot be inspected safely.', source: 'builtin', confidence: 'high', introducedByUpdate: true, evidence: { file: error.file, ruleId: 'SEC008' } });
+      errors.push(`Could not inspect ${skill.id}${changed ? ' candidate' : ''}`);
+    }
   }
   return { findings, errors, scannerStatus: errors.length ? 'unknown' : 'complete' };
 }

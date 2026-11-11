@@ -434,3 +434,19 @@ test('similarity reports likely overlap without conflating it with exact copies'
   assert.equal(weightedJaccard(new Map(), new Map()), 0); assert.ok((await readFile(path.join(a, 'SKILL.md'), 'utf8')).includes(body)); assert.ok((await readFile(path.join(b, 'SKILL.md'), 'utf8')).includes(body));
   const exactOnly = await dedupe({ ...f.options, exact: true }); assert.deepEqual(exactOnly.similar, []);
 });
+
+test('candidate symlinks produce SEC008 evidence and block update', async t => {
+  const { createClient } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  for (const [mode, name, content] of [['100644', 'SKILL.md', skill('one', 'update')], ['120000', 'escape', '../../outside']]) {
+    const oid = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { encoding: 'utf8', input: content }).trim(); git('update-index', '--add', '--cacheinfo', `${mode},${oid},skills/one/${name}`);
+  }
+  const commit = git('commit-tree', git('write-tree').trim(), '-m', 'candidate').trim(); git('update-ref', 'HEAD', commit);
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const client = createClient({ ...f.options, stateDir }); const review = await client.plan(['one']);
+  assert.equal(review.items[0].decision, 'blocked'); assert.equal(review.findings[0].evidence.ruleId, 'SEC008'); assert.equal(review.findings[0].evidence.file, 'escape');
+  const report = await client.audit({ changed: true }); assert.equal(report.scannerStatus, 'unknown'); assert.equal(report.findings[0].evidence.ruleId, 'SEC008');
+  assert.equal((await client.apply(review))[0].status, 'blocked'); assert.equal(await digestSkill(installed), baselineDigest);
+});

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { list, loadConfig, scanText, FindingSchema, SourceRefSchema, type ListOptions, type SecurityFinding } from './index.js';
 import { selectSkill } from './diff.js';
-import { resolveCandidate, type ResolvedCandidate } from './sources.js';
+import { resolveCandidate, UnsafeCandidateError, type ResolvedCandidate } from './sources.js';
 
 export const UpdatePlanItemSchema = z.object({ skillId: z.string(), installedDigest: z.string(), candidateDigest: z.string(), source: z.lazy(() => SourceRefSchema), decision: z.enum(['selected', 'skipped', 'blocked']), reasons: z.array(z.string()) }).strict();
 export const UpdatePlanSchema = z.object({ schemaVersion: z.literal(1), planId: z.uuid(), createdAt: z.string(), items: z.array(UpdatePlanItemSchema), findings: z.array(z.lazy(() => FindingSchema)), policyHash: z.string() }).strict();
@@ -79,7 +79,10 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
         candidate = await resolveCandidate(skill, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
         candidateFindings = await scanCandidate(skill, candidate);
         findings.push(...candidateFindings);
-      } catch { reasons.push('Candidate resolution or security scan failed.'); }
+      } catch (error) {
+        if (error instanceof UnsafeCandidateError) findings.push({ id: `SEC008:${hash(`${skill.id}\0${error.file}`).slice(0, 12)}`, skillId: skill.id, severity: 'high', kind: 'static_rule', title: 'Unsafe candidate path or symlink', explanation: 'Candidate content contains an unsafe path or symlink and cannot be inspected safely.', source: 'builtin', confidence: 'high', introducedByUpdate: true, evidence: { file: error.file, ruleId: 'SEC008' } });
+        reasons.push('Candidate resolution or security scan failed.');
+      }
     }
     if (candidate && candidate.candidateDigest === skill.installedDigest) reasons.push('Candidate matches installed content.');
     if (candidateFindings.some(f => f.introducedByUpdate && f.confidence === 'high' && ['high', 'critical'].includes(f.severity))) reasons.push('New high-confidence, high-severity finding.');

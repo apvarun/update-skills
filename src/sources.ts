@@ -2,11 +2,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { manifest, type SkillInstallation } from './index.js';
+import { manifest, parseSkillMetadata, type SkillInstallation } from './index.js';
 
 const exec = promisify(execFile);
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+export class UnsafeCandidateError extends Error { constructor(public readonly file: string) { super('Unsafe candidate path or symlink'); this.name = 'UnsafeCandidateError'; } }
 export interface FileChange { path: string; type: 'added' | 'modified' | 'deleted'; beforeDigest?: string; afterDigest?: string; isBinary: boolean; beforeExecutable?: boolean; afterExecutable?: boolean }
 export interface ResolvedCandidate { skillId: string; commit: string; candidateDigest: string; changedFiles: FileChange[]; files: Map<string, Buffer>; executableFiles: string[] }
 
@@ -30,20 +31,21 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
   const files = new Map<string, Buffer>(); const executableFiles: string[] = []; const folded = new Map<string, string>(); let total = 0;
   for (const entry of entries) {
     const match = /^(\d+) (\w+) ([a-f0-9]+)\t([\s\S]+)$/.exec(entry);
-    if (!match || match[2] !== 'blob' || !['100644', '100755'].includes(match[1] ?? '')) throw new Error('Unsupported Git tree entry');
+    if (!match) throw new Error('Invalid Git tree entry');
     const sourcePath = match[4] ?? '';
-    if (!sourcePath.startsWith(`${relativePath}/`)) throw new Error('Candidate path is outside skill subtree');
+    if (!sourcePath.startsWith(`${relativePath}/`)) throw new UnsafeCandidateError(sourcePath);
     const name = sourcePath.slice(relativePath.length + 1);
-    if (!name || name.split('/').some(p => !p || p === '.' || p === '..' || p === '.git' || p.includes('\\'))) throw new Error('Unsafe candidate path');
+    if (!name || name.split('/').some(p => !p || p === '.' || p === '..' || p === '.git' || p.includes('\\'))) throw new UnsafeCandidateError(name || '(root)');
+    if (match[2] !== 'blob' || !['100644', '100755'].includes(match[1] ?? '')) throw new UnsafeCandidateError(name);
     if (name.split('/').some(part => ['.git', '.hg', '.svn', 'node_modules', '.cache'].includes(part))) continue;
     const parts = name.split('/');
     for (let index = 0; index < parts.length; index++) {
       const part = parts[index]!;
-      if (/[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) throw new Error('Candidate contains a non-portable path');
+      if (/[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) throw new UnsafeCandidateError(name);
       const prefix = parts.slice(0, index + 1).join('/');
       const normalized = prefix.normalize('NFC').toLowerCase();
       const previous = folded.get(normalized);
-      if (previous && previous !== prefix) throw new Error('Candidate path collision');
+      if (previous && previous !== prefix) throw new UnsafeCandidateError(name);
       folded.set(normalized, prefix);
     }
     const data = await git(['cat-file', 'blob', match[3] ?? ''], 10_000_001);
@@ -51,7 +53,10 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
     files.set(name, data);
     if (match[1] === '100755') executableFiles.push(name);
   }
-  if (!files.has('SKILL.md')) throw new Error('Candidate is missing SKILL.md');
+  const skillFile = files.get('SKILL.md');
+  if (!skillFile || skillFile.length > 1_000_000) throw new Error('Candidate is missing a bounded SKILL.md');
+  const metadata = parseSkillMetadata(skillFile.toString('utf8'));
+  if (!metadata || metadata.name !== skill.name) throw new Error('Candidate metadata is invalid or the skill name changed');
   const candidateEntries = [...files].sort(([a], [b]) => cmp(a, b)).map(([name, data]) => [name, executableFiles.includes(name) ? 'executable' : 'file', sha(data)]);
   const candidateDigest = `sha256:${sha(JSON.stringify(candidateEntries))}`;
   const installed = new Map((await manifest(skill.canonicalPath)).map(f => [f.path, f]));
