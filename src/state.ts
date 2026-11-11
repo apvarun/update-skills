@@ -23,3 +23,23 @@ export async function recordBaseline(root: string, skillId: string, configuredDi
   try { await fs.writeFile(temp, data, { flag: 'wx', mode: 0o600 }); await fs.rename(temp, path.join(root, 'baselines.json')); }
   finally { await fs.rm(temp, { force: true }).catch(() => {}); }
 }
+
+export interface OperationEvent {
+  schemaVersion: 1;
+  operationId: string;
+  skillId: string;
+  timestamp: string;
+  phase: 'started' | 'updated' | 'rolled_back' | 'failed';
+  canonicalPath: string;
+  backupPath: string;
+  beforeDigest: string;
+  candidateDigest: string;
+}
+/** Append one local event under the write-session lock; no skill contents are logged. */
+export async function appendOperation(root: string, event: OperationEvent): Promise<void> {
+  const { constants } = await import('node:fs');
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
+  const handle = await fs.open(path.join(root, 'operations.jsonl'), flags, 0o600);
+  try { await handle.writeFile(`${JSON.stringify(event)}\n`); await handle.sync(); }
+  finally { await handle.close(); }
+}

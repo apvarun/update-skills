@@ -181,6 +181,9 @@ test('transaction revalidates plans and recovers after a digest mismatch', async
   const review = await plan(['one'], f.options);
   const result = await applyPlanWithBackend(review, backend, { ...f.options, stateDir });
   assert.equal(result[0].status, 'rolled_back'); assert.equal(await digestSkill(installed), baselineDigest); assert.equal(calls, 1);
+  const events = (await readFile(path.join(stateDir, 'operations.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.map(event => event.phase), ['started', 'rolled_back']);
+  assert.equal(events[0].operationId, review.planId); assert.equal(events[0].beforeDigest, baselineDigest);
   const blockedReview = await plan(['one'], f.options); await writeFile(path.join(installed, 'edit'), 'local change');
   const blocked = await applyPlanWithBackend(blockedReview, backend, { ...f.options, stateDir }); assert.equal(blocked[0].status, 'blocked'); assert.equal(calls, 1);
 });
@@ -227,6 +230,7 @@ test('successful transactions persist a clean baseline without editing project c
   const options = { ...f.options, stateDir }; const review = await plan(['one'], options);
   const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply(_item, skillInfo) { await writeFile(path.join(skillInfo.canonicalPath, 'SKILL.md'), newContent); } };
   const [result] = await applyPlanWithBackend(review, backend, options); assert.equal(result.status, 'updated');
+  const events = (await readFile(path.join(stateDir, 'operations.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse); assert.deepEqual(events.map(event => event.phase), ['started', 'updated']);
   const [item] = await list(options); assert.equal(item.state, 'tracked'); assert.equal(item.baselineDigest, result.afterDigest);
   assert.equal(await readFile(configFile, 'utf8'), configuration);
   await writeFile(path.join(installed, 'extra'), 'local change'); assert.equal((await list(options))[0].state, 'modified');

@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { list, digestSkill, type ListOptions, type SkillInstallation } from './index.js';
-import { defaultStateDir, recordBaseline } from './state.js';
+import { appendOperation, defaultStateDir, recordBaseline, type OperationEvent } from './state.js';
 import { plan, UpdatePlanSchema, type UpdatePlan, type UpdatePlanItem } from './plan.js';
 
 export interface UpdateResult {
@@ -73,6 +73,9 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
       if (beforeDigest !== item.installedDigest) { results.push({ skillId: item.skillId, status: 'blocked', beforeDigest, error: 'Installation changed before backup.' }); continue; }
       const backup = path.join(root, 'backups', approved.planId, item.skillId.replace(/[^a-zA-Z0-9_-]/g, '_'));
       let backedUp = false;
+      let started = false;
+      let result: UpdateResult;
+      const event = (phase: OperationEvent['phase']): OperationEvent => ({ schemaVersion: 1, operationId: approved.planId, skillId: item.skillId, timestamp: new Date().toISOString(), phase, canonicalPath: skill.canonicalPath, backupPath: backup, beforeDigest, candidateDigest: item.candidateDigest });
       try {
         await fs.mkdir(path.dirname(backup), { recursive: true, mode: 0o700 });
         // Preserve the state that informed this operation alongside the skill backup.
@@ -80,6 +83,8 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
         await fs.cp(skill.canonicalPath, backup, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
         if (await digestSkill(backup) !== item.installedDigest || await digestSkill(skill.canonicalPath) !== item.installedDigest) throw new Error('Installation changed during backup.');
+        await appendOperation(root, event('started'));
+        started = true;
         backedUp = true;
         await backend.apply(item, skill);
         const afterDigest = await digestSkill(skill.canonicalPath);
@@ -89,16 +94,23 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
         const provenance = config.sources?.find(source => source.uri === skill.source.uri && source.relativePath === skill.source.relativePath && source.ref === skill.source.ref && (path.resolve(discovery.cwd ?? process.cwd(), source.path) === skill.canonicalPath || skill.aliases.includes(path.resolve(discovery.cwd ?? process.cwd(), source.path))));
         if (!provenance) throw new Error('Provenance configuration changed during update');
         await recordBaseline(root, skill.id, provenance.baselineDigest, afterDigest);
-        results.push({ skillId: item.skillId, status: 'updated', beforeDigest, afterDigest });
+        result = { skillId: item.skillId, status: 'updated', beforeDigest, afterDigest };
       } catch {
-        if (!backedUp) { results.push({ skillId: item.skillId, status: 'failed', beforeDigest, error: 'Backup or verification failed before application.' }); continue; }
-        try {
-          await fs.rm(skill.canonicalPath, { recursive: true, force: true });
-          await fs.cp(backup, skill.canonicalPath, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
-          if (await digestSkill(skill.canonicalPath) !== beforeDigest) throw new Error('Restored digest differs');
-          results.push({ skillId: item.skillId, status: 'rolled_back', beforeDigest, error: 'Application or verification failed; backup restored.' });
-        } catch { results.push({ skillId: item.skillId, status: 'failed', beforeDigest, error: `Application failed and recovery failed; backup retained at ${backup}` }); }
+        if (!backedUp) result = { skillId: item.skillId, status: 'failed', beforeDigest, error: 'Backup, operation log, or verification failed before application.' };
+        else {
+          try {
+            await fs.rm(skill.canonicalPath, { recursive: true, force: true });
+            await fs.cp(backup, skill.canonicalPath, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
+            if (await digestSkill(skill.canonicalPath) !== beforeDigest) throw new Error('Restored digest differs');
+            result = { skillId: item.skillId, status: 'rolled_back', beforeDigest, error: 'Application or verification failed; backup restored.' };
+          } catch { result = { skillId: item.skillId, status: 'failed', beforeDigest, error: `Application failed and recovery failed; backup retained at ${backup}` }; }
+        }
       }
+      if (started) {
+        try { await appendOperation(root, event(result.status === 'updated' ? 'updated' : result.status === 'rolled_back' ? 'rolled_back' : 'failed')); }
+        catch { result = { ...result, status: 'failed', error: result.status === 'updated' ? 'Content was updated, but recording the outcome failed. Inspect the retained backup and operation log.' : `${result.error ?? 'Update failed.'} Recording the outcome also failed.` }; }
+      }
+      results.push(result);
     }
     return results;
   } finally {
