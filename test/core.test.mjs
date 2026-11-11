@@ -166,3 +166,34 @@ test('plans freeze reviewed commits and block locally modified skills', async t 
   await writeFile(path.join(installed, 'local'), 'edit');
   const blocked = await createClient(f.options).plan(['one']); assert.equal(blocked.items[0].decision, 'blocked'); assert.match(blocked.items[0].reasons[0], /modified/);
 });
+
+test('transaction revalidates plans and recovers after a digest mismatch', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'approved'));
+  git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  let calls = 0;
+  const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply(_item, skillInfo) { calls++; await writeFile(path.join(skillInfo.canonicalPath, 'SKILL.md'), skill('one', 'unexpected')); } };
+  const review = await plan(['one'], f.options);
+  const result = await applyPlanWithBackend(review, backend, { ...f.options, stateDir });
+  assert.equal(result[0].status, 'rolled_back'); assert.equal(await digestSkill(installed), baselineDigest); assert.equal(calls, 1);
+  const blockedReview = await plan(['one'], f.options); await writeFile(path.join(installed, 'edit'), 'local change');
+  const blocked = await applyPlanWithBackend(blockedReview, backend, { ...f.options, stateDir }); assert.equal(blocked[0].status, 'blocked'); assert.equal(calls, 1);
+});
+
+test('transaction respects an existing write-session lock', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'new')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const review = await plan(['one'], f.options); await mkdir(path.join(stateDir, 'write.lock'), { recursive: true });
+  let called = false; const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply() { called = true; } };
+  await assert.rejects(applyPlanWithBackend(review, backend, { ...f.options, stateDir }), /write lock/); assert.equal(called, false); assert.equal(await digestSkill(installed), baselineDigest);
+});

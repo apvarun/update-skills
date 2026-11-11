@@ -7,7 +7,7 @@ import { selectSkill } from './diff.js';
 import { resolveCandidate, type ResolvedCandidate } from './sources.js';
 
 export const UpdatePlanItemSchema = z.object({ skillId: z.string(), installedDigest: z.string(), candidateDigest: z.string(), source: z.lazy(() => SourceRefSchema), decision: z.enum(['selected', 'skipped', 'blocked']), reasons: z.array(z.string()) }).strict();
-export const UpdatePlanSchema = z.object({ schemaVersion: z.literal(1), planId: z.string(), createdAt: z.string(), items: z.array(UpdatePlanItemSchema), findings: z.array(z.lazy(() => FindingSchema)), policyHash: z.string() }).strict();
+export const UpdatePlanSchema = z.object({ schemaVersion: z.literal(1), planId: z.uuid(), createdAt: z.string(), items: z.array(UpdatePlanItemSchema), findings: z.array(z.lazy(() => FindingSchema)), policyHash: z.string() }).strict();
 export type UpdatePlan = z.infer<typeof UpdatePlanSchema>;
 export type UpdatePlanItem = z.infer<typeof UpdatePlanItemSchema>;
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
