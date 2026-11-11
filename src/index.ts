@@ -138,7 +138,7 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
   if (project && inventory.some(skill => skill.state === 'untracked' && skill.source.uri === null)) {
     const external = await (await import('./interoperability.js')).readSkillsSources(cwd, inventory);
     for (const skill of inventory) {
-      const source = external.get(skill.canonicalPath);
+      const source = external.sources.get(skill.canonicalPath);
       if (source && skill.state === 'untracked' && skill.source.uri === null) {
         skill.source = source;
         skill.id = `skill:${hash(`${skill.scope}\0${skill.canonicalPath}\0${source.uri ?? ''}\0${source.relativePath ?? ''}`).slice(0, 24)}`;

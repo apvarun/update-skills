@@ -16,18 +16,20 @@ function sourceRef(value: string, cwd: string): SourceRef | null {
 }
 
 /** The pinned public skills SDK reports source strings, but not baseline or subtree. */
-export async function readSkillsSources(cwd: string, inventory: SkillInstallation[]): Promise<Map<string, SourceRef>> {
+export async function readSkillsSources(cwd: string, inventory: SkillInstallation[]): Promise<{ sources: Map<string, SourceRef>; status: 'absent' | 'available' | 'unknown' }> {
   const sources = new Map<string, SourceRef>();
+  let lockPresent = false;
   try {
     const lock = await fs.lstat(path.join(cwd, 'skills-lock.json'));
-    if (!lock.isFile() || lock.size > 10_000_000) return sources;
+    lockPresent = true;
+    if (!lock.isFile() || lock.size > 10_000_000) return { sources, status: 'unknown' };
     const sdk = await import('skills');
-    if (sdk.version !== '1.8.1') return sources;
+    if (sdk.version !== '1.8.1') return { sources, status: 'unknown' };
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 5000);
-    let listed;
-    try { listed = await sdk.listSkills({ cwd, scope: 'project', signal: controller.signal, config: { telemetry: false } }); }
+    let listed; let warned = false;
+    try { listed = await sdk.listSkills({ cwd, scope: 'project', signal: controller.signal, config: { telemetry: false }, onWarning: () => { warned = true; } }); }
     finally { clearTimeout(timer); }
-    const parsed = z.array(PublicEntry).safeParse(listed.skills); if (!parsed.success) return sources;
+    const parsed = z.array(PublicEntry).safeParse(listed.skills); if (!parsed.success || warned) return { sources, status: 'unknown' };
     const observations = new Map<string, SourceRef[]>();
     for (const entry of parsed.data) {
       if (!entry.source) continue;
@@ -38,6 +40,6 @@ export async function readSkillsSources(cwd: string, inventory: SkillInstallatio
       observations.set(canonical, [...(observations.get(canonical) ?? []), source]);
     }
     for (const [canonical, values] of observations) if (new Set(values.map(value => JSON.stringify(value))).size === 1) sources.set(canonical, values[0]!);
-  } catch { /* Missing or incompatible public metadata remains untracked. */ }
-  return sources;
+  } catch (error) { return { sources, status: !lockPresent && (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown' }; }
+  return { sources, status: 'available' };
 }

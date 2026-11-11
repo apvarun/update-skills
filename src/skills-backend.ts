@@ -59,7 +59,15 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
     id: `skills-cli@${supportedVersion}`,
     async supports(item, skill) {
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name)) return { supported: false, reason: 'Skill name is unsupported by the backend.' };
+      const home = path.resolve(options.home ?? os.homedir());
+      const globalRoots = ['agents', 'claude', 'codex', 'cursor'].map(agent => path.join(home, `.${agent}`, 'skills'));
+      const under = (file: string, root: string) => { const relative = path.relative(root, file); return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)); };
+      if (skill.scope === 'global' || [skill.canonicalPath, ...skill.aliases].some(file => globalRoots.some(root => under(file, root)))) return { supported: false, reason: 'Global skills lockfile compatibility is not yet verified.' };
       try {
+        const { readSkillsSources } = await import('./interoperability.js');
+        const upstream = await readSkillsSources(path.resolve(options.cwd ?? process.cwd()), [skill]);
+        if (upstream.status === 'unknown') return { supported: false, reason: 'Skills lockfile status could not be verified.' };
+        if (upstream.sources.has(skill.canonicalPath)) return { supported: false, reason: 'This installation is managed by a skills lockfile; updating that metadata is not yet supported.' };
         await probeSkillsBackend();
         if (!item.source.commit) return { supported: false, reason: 'A reviewed commit is required.' };
         const { resolveCandidate } = await import('./sources.js');

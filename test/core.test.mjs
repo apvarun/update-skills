@@ -461,3 +461,18 @@ test('pinned skills public inventory reveals source without inventing a baseline
   assert.equal(inventory[0].source.ref, null); assert.equal(inventory[0].source.relativePath, null); assert.equal(inventory[0].state, 'untracked');
   const checked = await check(f.options); assert.equal(checked.skills[0].status, 'unknown'); assert.equal(await readFile(lockFile, 'utf8'), before);
 });
+
+test('updates do not leave a skills-managed project lockfile inconsistent', async t => {
+  const { createClient } = await import('../dist/index.js'); const f = await fixture(t); const source = path.join(f.root, 'source'); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(source); await mkdir(repo);
+  await writeFile(path.join(source, 'SKILL.md'), skill('one', 'installed'));
+  const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_CONFIG_HOME: path.join(f.root, 'config'), XDG_CACHE_HOME: path.join(f.root, 'cache'), DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
+  const install = spawnSync(process.execPath, [path.resolve('node_modules/skills/bin/cli.mjs'), 'add', source, '--agent', 'claude-code', '--skill', 'one', '--copy', '--yes'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(install.status, 0, install.stderr);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = path.join(f.cwd, '.claude', 'skills', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.claude/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const lockFile = path.join(f.cwd, 'skills-lock.json'); const before = await readFile(lockFile, 'utf8'); const client = createClient({ ...f.options, stateDir }); const review = await client.plan(['one']);
+  assert.equal(review.items[0].decision, 'selected'); const result = await client.apply(review); assert.equal(result[0].status, 'blocked'); assert.match(result[0].error, /lockfile/);
+  assert.equal(await digestSkill(installed), baselineDigest); assert.equal(await readFile(lockFile, 'utf8'), before); await assert.rejects(readFile(path.join(stateDir, 'operations.jsonl')));
+});
