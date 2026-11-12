@@ -46,7 +46,7 @@ export async function doctor(options: ListOptions = {}): Promise<DoctorReport> {
   const findSnyk = async () => {
     const extensions = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [''];
     for (const dir of (process.env.PATH ?? '').split(path.delimiter)) for (const extension of extensions) {
-      try { await fs.access(path.join(dir, `snyk${extension}`), constants.X_OK); return true; } catch { /* keep looking */ }
+      try { await fs.access(path.join(dir, `snyk-agent-scan${extension}`), constants.X_OK); return true; } catch { /* keep looking */ }
     }
     return false;
   };

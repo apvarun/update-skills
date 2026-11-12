@@ -655,3 +655,33 @@ test('Git candidates support a skill located at the repository root', async t =>
   const client = createClient({ ...f.options, stateDir: path.join(f.root, 'state') }); assert.equal((await client.check()).skills[0].status, 'update_available');
   const result = await client.apply(await client.plan(['one'])); assert.equal(result[0].status, 'updated'); assert.match(await readFile(path.join(installed, 'SKILL.md'), 'utf8'), /upstream/);
 });
+
+test('Snyk scanner failures and offline mode remain unknown without running a scanner', async t => {
+  const f = await fixture(t); await add(f, 'one', 'one'); const marker = path.join(f.root, 'executed'); const fake = path.join(f.root, 'fake-scanner');
+  await writeFile(fake, `#!/bin/sh\ntouch '${marker}'\n`); const previous = process.env.UPDATE_SKILLS_SNYK_AGENT_SCAN; process.env.UPDATE_SKILLS_SNYK_AGENT_SCAN = fake;
+  try {
+    const offline = await audit({ ...f.options, scanner: 'snyk', offline: true }); assert.equal(offline.scannerStatus, 'unknown'); assert.equal(offline.scannerFailure, 'offline');
+    const unsupported = await audit({ ...f.options, scanner: 'snyk' }); assert.equal(unsupported.scannerStatus, 'unknown'); assert.equal(unsupported.scannerFailure, 'unsupported');
+    await assert.rejects(readFile(marker));
+  } finally { if (previous === undefined) delete process.env.UPDATE_SKILLS_SNYK_AGENT_SCAN; else process.env.UPDATE_SKILLS_SNYK_AGENT_SCAN = previous; }
+});
+
+test('Snyk parser retains rule and file evidence without exposing scanner content', async t => {
+  const { parseSnykResponse } = await import('../dist/snyk.js'); const f = await fixture(t); const installed = await add(f, 'one', 'one'); const [installation] = await list(f.options);
+  const raw = JSON.stringify({ [f.root]: { error: null, servers: [{ error: null, server: { type: 'skill', path: installed }, signature: { prompts: [{ name: 'SKILL.md', description: 'secret body' }] } }], issues: [{ code: 'E004', message: 'secret message', reference: [0, 0] }] } });
+  const findings = await parseSnykResponse(raw, installation, installed, new Set(['SKILL.md'])); assert.equal(findings[0].kind, 'external_scanner'); assert.equal(findings[0].evidence.file, 'SKILL.md'); assert.equal(findings[0].evidence.ruleId, 'E004');
+  assert.doesNotMatch(JSON.stringify(findings), /secret body|secret message/);
+  await assert.rejects(parseSnykResponse(raw.replace('"E004"', '"X001"'), installation, installed, new Set(['SKILL.md'])), /operational failure/);
+});
+
+test('real pinned Snyk scanner accepts isolated synthetic skill and mock analysis', async t => {
+  const binary = process.env.UPDATE_SKILLS_INTEGRATION_SNYK; if (!binary) return t.skip('Set UPDATE_SKILLS_INTEGRATION_SNYK to run the optional real-scanner fixture');
+  const { createServer } = await import('node:http'); const { probeSnykScanner, scanSnykFiles, installedFiles } = await import('../dist/snyk.js');
+  const f = await fixture(t); const installed = await add(f, 'one', 'one', 'Synthetic scanner fixture'); await writeFile(path.join(installed, 'script.sh'), `touch ${path.join(f.root, 'executed')}`);
+  const [installation] = await list(f.options); let calls = 0;
+  const server = createServer((req, res) => { let body = ''; req.on('data', chunk => { body += chunk; }); req.on('end', () => { calls++; const data = JSON.parse(body); for (const item of data.scan_path_results) item.issues = [{ code: 'E004', message: 'Synthetic finding', reference: [0, 0], extra_data: null }]; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); }); });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); t.after(() => new Promise(resolve => server.close(resolve)));
+  const oldPath = process.env.UPDATE_SKILLS_SNYK_AGENT_SCAN; const oldToken = process.env.SNYK_TOKEN; process.env.UPDATE_SKILLS_SNYK_AGENT_SCAN = binary; process.env.SNYK_TOKEN = 'synthetic-token';
+  try { const scanner = await probeSnykScanner(); const findings = await scanSnykFiles(scanner, installation, await installedFiles(installation), { analysisUrl: `http://127.0.0.1:${server.address().port}/analysis` }); assert.equal(calls, 1); assert.equal(findings[0].evidence.ruleId, 'E004'); await assert.rejects(readFile(path.join(f.root, 'executed'))); }
+  finally { if (oldPath === undefined) delete process.env.UPDATE_SKILLS_SNYK_AGENT_SCAN; else process.env.UPDATE_SKILLS_SNYK_AGENT_SCAN = oldPath; if (oldToken === undefined) delete process.env.SNYK_TOKEN; else process.env.SNYK_TOKEN = oldToken; }
+});

@@ -23,11 +23,11 @@ export const AuditOptionsSchema = ListOptionsSchema.extend({ scanner: z.enum(['b
 export type AuditOptions = z.infer<typeof AuditOptionsSchema>;
 export const DedupeOptionsSchema = ListOptionsSchema.extend({ exact: z.boolean().optional(), similar: z.boolean().optional() });
 export type DedupeOptions = z.infer<typeof DedupeOptionsSchema>;
-export const FindingSchema = z.object({ id: z.string(), skillId: z.string(), severity: SeveritySchema, kind: z.literal('static_rule'), title: z.string(), explanation: z.string(), source: z.string(), confidence: z.enum(['high', 'medium', 'low']), introducedByUpdate: z.boolean().nullable(), evidence: z.object({ file: z.string(), line: z.number().optional(), ruleId: z.string() }).optional() });
+export const FindingSchema = z.object({ id: z.string(), skillId: z.string(), severity: SeveritySchema, kind: z.enum(['confirmed_advisory', 'static_rule', 'external_scanner', 'provenance', 'dependency_advisory']), title: z.string(), explanation: z.string(), source: z.string(), confidence: z.enum(['high', 'medium', 'low']), introducedByUpdate: z.boolean().nullable(), evidence: z.object({ file: z.string().optional(), line: z.number().optional(), ruleId: z.string().optional(), advisoryUrl: z.string().optional() }).optional() });
 export type SecurityFinding = z.infer<typeof FindingSchema>;
 export const CheckReportSchema = z.object({ skills: z.array(z.object({ skillId: z.string(), status: z.enum(['unknown', 'update_available', 'up_to_date', 'unsupported']), updateAvailable: z.boolean().nullable(), reason: z.string().optional(), candidateDigest: z.string().optional(), candidateCommit: z.string().optional(), changedFiles: z.array(z.object({ path: z.string(), type: z.enum(['added', 'modified', 'deleted']), beforeDigest: z.string().optional(), afterDigest: z.string().optional(), isBinary: z.boolean(), beforeExecutable: z.boolean().optional(), afterExecutable: z.boolean().optional() })).optional() })), errors: z.array(z.string()) });
 export type CheckReport = z.infer<typeof CheckReportSchema>;
-export const AuditReportSchema = z.object({ findings: z.array(FindingSchema), errors: z.array(z.string()), scannerStatus: z.enum(['complete', 'unknown']) });
+export const AuditReportSchema = z.object({ findings: z.array(FindingSchema), errors: z.array(z.string()), scannerStatus: z.enum(['complete', 'unknown']), scannerFailure: z.enum(['unsupported', 'failed', 'offline']).optional() });
 export type AuditReport = z.infer<typeof AuditReportSchema>;
 export const DedupeReportSchema = z.object({ groups: z.array(z.object({ digest: z.string(), skills: z.array(SkillInstallationSchema) })), similar: z.array(z.object({ left: SkillInstallationSchema, right: SkillInstallationSchema, score: z.number().min(0).max(1), classification: z.enum(['likely_overlap', 'possible_overlap']) })), errors: z.array(z.string()) });
 export type DedupeReport = z.infer<typeof DedupeReportSchema>;
@@ -186,8 +186,11 @@ export function scanText(skillId: string, file: string, bytes: Buffer, introduce
 }
 export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
   const { scanner = 'builtin', changed, offline, ...discovery } = AuditOptionsSchema.parse(options);
-  if (scanner !== 'builtin') return { findings: [], errors: ['External scanner integration is not supported.'], scannerStatus: 'unknown' };
-  const skills = await list(discovery); const findings: SecurityFinding[] = []; const errors: string[] = [];
+  const skills = await list(discovery);
+  if (scanner === 'snyk') {
+    const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
+    return (await import('./snyk.js')).auditSnyk(skills, { changed: !!changed, offline: offline ?? config.network?.offline ?? false, timeoutMs: config.network?.timeoutMs });
+  } const findings: SecurityFinding[] = []; const errors: string[] = [];
   const { resolveCandidate } = await import('./sources.js');
   const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
   for (const skill of skills) {

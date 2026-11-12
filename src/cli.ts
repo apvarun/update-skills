@@ -36,10 +36,10 @@ common(program.command('check').description('Check for upstream changes').option
   else if (report.skills.some(skill => skill.status === 'unsupported')) process.exitCode = 6;
   else if (o.failOn && scan?.findings.some(finding => meetsThreshold(finding.severity, o.failOn))) process.exitCode = 1;
 });
-common(program.command('audit').description('Inspect skill content without executing it').option('--changed').option('--scanner <scanner>', 'builtin or snyk', 'builtin').option('--fail-on <severity>')).action(async o => {
+common(program.command('audit').description('Inspect skill content without executing it').option('--changed').option('--scanner <scanner>', 'builtin or snyk (Snyk uploads skill content)', 'builtin').option('--offline').option('--fail-on <severity>')).action(async o => {
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);
-  const report = await audit({ ...opts(o), scanner: o.scanner, changed: !!o.changed }); print('audit', report, !!o.json, report.errors, o.json ? await list(opts(o)) : []);
-  if (report.scannerStatus === 'unknown') process.exitCode = 6;
+  const report = await audit({ ...opts(o), scanner: o.scanner, changed: !!o.changed, offline: o.offline }); print('audit', report, !!o.json, report.errors, o.json ? await list(opts(o)) : []);
+  if (report.scannerStatus === 'unknown') process.exitCode = report.scannerFailure === 'unsupported' ? 6 : 3;
   else if (o.failOn && report.findings.some(f => meetsThreshold(f.severity, o.failOn))) process.exitCode = 1;
 });
 common(program.command('dedupe').description('Report exact duplicate skills').option('--exact').option('--similar')).action(async o => {
