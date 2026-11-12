@@ -645,3 +645,13 @@ test('backend-incompatible plans are blocked before interactive selection', asyn
   const review = await plan(['one'], f.options); const backend = { id: 'fixture', async supports() { return { supported: false, reason: 'Incompatible version' }; }, async apply() { throw new Error('must not apply'); } };
   const screened = await screenPlan(review, await list(f.options), backend); assert.equal(screened.items[0].decision, 'blocked'); assert.match(screened.items[0].reasons[0], /Incompatible/); assert.equal(review.items[0].decision, 'selected');
 });
+
+test('Git candidates support a skill located at the repository root', async t => {
+  const { createClient } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await writeFile(path.join(repo, 'SKILL.md'), skill('one', 'upstream')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one', 'original'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: '.', baselineDigest }] }));
+  const client = createClient({ ...f.options, stateDir: path.join(f.root, 'state') }); assert.equal((await client.check()).skills[0].status, 'update_available');
+  const result = await client.apply(await client.plan(['one'])); assert.equal(result[0].status, 'updated'); assert.match(await readFile(path.join(installed, 'SKILL.md'), 'utf8'), /upstream/);
+});

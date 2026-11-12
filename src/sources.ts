@@ -16,7 +16,8 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
   const { uri, ref, relativePath } = skill.source;
   if (!uri || !ref || !relativePath) throw new Error('Source URI, ref and relative path are required');
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(uri) || /^[^/]+@[^:]+:/.test(uri)) throw new Error('Remote Git resolution is not implemented');
-  if (relativePath.startsWith('/') || relativePath.split(/[\\/]/).some(p => !p || p === '.' || p === '..') || relativePath.includes('\\')) throw new Error('Unsafe source path');
+  const repositoryRoot = relativePath === '.';
+  if (!repositoryRoot && (relativePath.startsWith('/') || relativePath.split(/[\\/]/).some(p => !p || p === '.' || p === '..') || relativePath.includes('\\'))) throw new Error('Unsafe source path');
   const deadline = Date.now() + timeout;
   const git = async (args: string[], maxBuffer = 50_000_000) => {
     const remaining = deadline - Date.now();
@@ -25,7 +26,7 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
   };
   const commit = (await git(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], 1024)).toString().trim();
   if (!/^[a-f0-9]{40,64}$/.test(commit)) throw new Error('Invalid resolved commit');
-  const tree = (await git(['ls-tree', '-rz', '--full-tree', commit, '--', relativePath], 5_000_000)).toString('utf8');
+  const tree = (await git(['ls-tree', '-rz', '--full-tree', commit, ...(repositoryRoot ? [] : ['--', relativePath])], 5_000_000)).toString('utf8');
   const entries = tree.split('\0').filter(Boolean);
   if (entries.length > 5000) throw new Error('Candidate exceeds file count limit');
   const files = new Map<string, Buffer>(); const executableFiles: string[] = []; const folded = new Map<string, string>(); let total = 0;
@@ -33,8 +34,8 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
     const match = /^(\d+) (\w+) ([a-f0-9]+)\t([\s\S]+)$/.exec(entry);
     if (!match) throw new Error('Invalid Git tree entry');
     const sourcePath = match[4] ?? '';
-    if (!sourcePath.startsWith(`${relativePath}/`)) throw new UnsafeCandidateError(sourcePath);
-    const name = sourcePath.slice(relativePath.length + 1);
+    if (!repositoryRoot && !sourcePath.startsWith(`${relativePath}/`)) throw new UnsafeCandidateError(sourcePath);
+    const name = repositoryRoot ? sourcePath : sourcePath.slice(relativePath.length + 1);
     if (!name || name.split('/').some(p => !p || p === '.' || p === '..' || p === '.git' || p.includes('\\'))) throw new UnsafeCandidateError(name || '(root)');
     if (match[2] !== 'blob' || !['100644', '100755'].includes(match[1] ?? '')) throw new UnsafeCandidateError(name);
     if (name.split('/').some(part => ['.git', '.hg', '.svn', 'node_modules', '.cache'].includes(part))) continue;
