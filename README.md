@@ -19,7 +19,7 @@ const client = createClient({ project: true });
 const skills = await client.list();
 ```
 
-For project installs, inventory can display an unambiguous source reported by the pinned `skills` public SDK. That public inventory does not provide a verified subtree and baseline, so those installs remain untracked until complete provenance is supplied. Git repositories can be reviewed using an explicit source record in `.update-skills.json`. The baseline digest must come from a trusted installation record; the tool does not infer it from a name. Obtain a digest with `list --json` and record it only after verifying the installed content. The pre-release digest format includes executable mode; baselines from earlier builds need to be reverified and recorded again:
+For project and global installs, inventory can display an unambiguous source reported by the pinned `skills` public SDK. That public inventory does not provide a verified subtree and baseline, so those installs remain untracked until complete provenance is supplied. Git repositories can be reviewed using an explicit source record in `.update-skills.json`. The baseline digest must come from a trusted installation record; the tool does not infer it from a name. Obtain a digest with `list --json` and record it only after verifying the installed content. The pre-release digest format includes executable mode; baselines from earlier builds need to be reverified and recorded again:
 
 ```json
 {

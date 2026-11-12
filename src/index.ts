@@ -139,11 +139,15 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
     }
   }
   const inventory = [...found.values()];
-  if (project && inventory.some(skill => skill.state === 'untracked' && skill.source.uri === null)) {
-    const external = await (await import('./interoperability.js')).readSkillsSources(cwd, inventory);
-    for (const skill of inventory) {
+  const missingSource = (skill: SkillInstallation) => skill.state === 'untracked' && skill.source.uri === null;
+  const { readSkillsSources, readGlobalSkillsSources } = await import('./interoperability.js');
+  for (const scope of ['project', 'global'] as const) {
+    const unresolved = inventory.filter(skill => skill.scope === scope && missingSource(skill));
+    if (!unresolved.length) continue;
+    const external = scope === 'project' ? await readSkillsSources(cwd, unresolved) : await readGlobalSkillsSources(home, cwd, unresolved);
+    for (const skill of unresolved) {
       const source = external.sources.get(skill.canonicalPath);
-      if (source && skill.state === 'untracked' && skill.source.uri === null) {
+      if (source) {
         skill.source = source;
         skill.id = `skill:${hash(`${skill.scope}\0${skill.canonicalPath}\0${source.uri ?? ''}\0${source.relativePath ?? ''}`).slice(0, 24)}`;
       }

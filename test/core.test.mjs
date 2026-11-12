@@ -570,6 +570,8 @@ test('global unmanaged skills can update while global skills-managed installs st
   const source = path.join(f.root, 'source'); await mkdir(source); await writeFile(path.join(source, 'SKILL.md'), skill('two', 'installed'));
   const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_CONFIG_HOME: path.join(f.home, '.config'), XDG_CACHE_HOME: path.join(f.home, '.cache'), DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
   const install = spawnSync(process.execPath, [path.resolve('node_modules/skills/bin/cli.mjs'), 'add', source, '--global', '--agent', 'claude-code', '--skill', 'two', '--copy', '--yes'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(install.status, 0, install.stderr);
+  const globalInventory = await client.list(); const discovered = globalInventory.find(item => item.name === 'two');
+  assert.equal(discovered.source.provider, 'local'); assert.equal(discovered.source.uri, source); assert.equal(discovered.source.ref, null); assert.equal(discovered.state, 'untracked');
   await mkdir(path.join(repo, 'skills', 'two'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'changed')); git('add', '.'); git('commit', '-m', 'second');
   const secondDir = path.join(f.home, '.claude', 'skills', 'two'); const secondDigest = await digestSkill(secondDir);
   config.sources.push({ path: secondDir, uri: repo, ref: 'HEAD', relativePath: 'skills/two', baselineDigest: secondDigest }); await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
