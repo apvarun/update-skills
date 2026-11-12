@@ -794,3 +794,18 @@ test('check respects fetch concurrency and preserves inventory order on failures
   const run = async maxConcurrentFetches => { await writeFile(configFile, JSON.stringify({ schemaVersion: 1, sources, network: { maxConcurrentFetches } })); maximum = 0; const result = await check(f.options); assert.deepEqual(result.skills.map(value => value.skillId), (await list(f.options)).map(value => value.id)); assert.ok(result.skills.every(value => value.status === 'unknown')); return maximum; };
   assert.equal(await run(1), 1); assert.equal(await run(2), 2);
 });
+
+test('dedupe reports actionable optimization tips without changing skills', async t => {
+  const f = await fixture(t); const repeated = 'Always review the instructions in this section carefully before proceeding, and check that each requested operation has been explicitly approved.';
+  const a = await add(f, 'one', 'one', `${repeated}\n\n[Missing](missing.md) [Present](docs/guide.md) [External](https://example.test)\n\n${'large '.repeat(6000)}`);
+  const b = await add(f, 'two', 'two', repeated); await mkdir(path.join(a, 'docs')); await writeFile(path.join(a, 'docs', 'guide.md'), 'ok');
+  await writeFile(path.join(a, 'copy-a.txt'), 'same resource'); await writeFile(path.join(a, 'copy-b.txt'), 'same resource');
+  const before = [await digestSkill(a), await digestSkill(b)]; const report = await dedupe(f.options); DedupeReportSchema.parse(report);
+  const one = (await list(f.options)).find(item => item.name === 'one'); const two = (await list(f.options)).find(item => item.name === 'two');
+  assert.deepEqual(new Set(report.tips.filter(tip => tip.skillId === one.id).map(tip => tip.kind)), new Set(['oversized_instructions', 'broken_reference', 'duplicate_resource', 'repeated_boilerplate']));
+  assert.ok(report.tips.some(tip => tip.skillId === two.id && tip.kind === 'repeated_boilerplate'));
+  assert.deepEqual(report.tips.find(tip => tip.kind === 'broken_reference').paths, ['SKILL.md', 'missing.md']);
+  assert.deepEqual(report.tips.find(tip => tip.kind === 'duplicate_resource').paths, ['copy-a.txt', 'copy-b.txt']);
+  assert.deepEqual([await digestSkill(a), await digestSkill(b)], before);
+  assert.doesNotMatch(JSON.stringify(report.tips), /explicitly approved/);
+});

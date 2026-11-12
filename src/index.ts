@@ -30,7 +30,8 @@ export const CheckReportSchema = z.object({ skills: z.array(z.object({ skillId: 
 export type CheckReport = z.infer<typeof CheckReportSchema>;
 export const AuditReportSchema = z.object({ findings: z.array(FindingSchema), errors: z.array(z.string()), scannerStatus: z.enum(['complete', 'unknown']), scannerFailure: z.enum(['unsupported', 'failed', 'offline']).optional() });
 export type AuditReport = z.infer<typeof AuditReportSchema>;
-export const DedupeReportSchema = z.object({ groups: z.array(z.object({ digest: z.string(), skills: z.array(SkillInstallationSchema) })), similar: z.array(z.object({ left: SkillInstallationSchema, right: SkillInstallationSchema, score: z.number().min(0).max(1), classification: z.enum(['likely_overlap', 'possible_overlap']) })), errors: z.array(z.string()) });
+export const OptimizationTipSchema = z.object({ skillId: z.string(), kind: z.enum(['oversized_instructions', 'broken_reference', 'duplicate_resource', 'repeated_boilerplate', 'equivalent_installation']), message: z.string(), paths: z.array(z.string()) });
+export const DedupeReportSchema = z.object({ tips: z.array(OptimizationTipSchema), groups: z.array(z.object({ digest: z.string(), skills: z.array(SkillInstallationSchema) })), similar: z.array(z.object({ left: SkillInstallationSchema, right: SkillInstallationSchema, score: z.number().min(0).max(1), classification: z.enum(['likely_overlap', 'possible_overlap']) })), errors: z.array(z.string()) });
 export type DedupeReport = z.infer<typeof DedupeReportSchema>;
 const unknownSource: SourceRef = { provider: 'unknown', uri: null, ref: null, commit: null, relativePath: null };
 const excluded = new Set(['.git', '.hg', '.svn', 'node_modules', '.cache']);
@@ -249,7 +250,9 @@ export async function dedupe(options: DedupeOptions = {}): Promise<DedupeReport>
   const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
   const enableSimilarity = similar || (!exact && (config.dedupe?.enableSimilarity ?? true));
   const overlap = enableSimilarity ? await (await import('./similarity.js')).findSimilar(skills, config.dedupe?.similarityThreshold ?? 0.9) : { matches: [], errors: [] };
-  return { groups: similar && !exact ? [] : [...groups.entries()].filter(([, items]) => items.length > 1).map(([digest, items]) => ({ digest, skills: items })).sort((a, b) => compare(a.digest, b.digest)), similar: overlap.matches, errors: overlap.errors };
+  const duplicates = [...groups.entries()].filter(([, items]) => items.length > 1).map(([digest, items]) => ({ digest, skills: items })).sort((a, b) => compare(a.digest, b.digest));
+  const optimization = await (await import('./optimization.js')).optimizationTips(skills, duplicates);
+  return { groups: similar && !exact ? [] : duplicates, similar: overlap.matches, tips: optimization.tips, errors: [...overlap.errors, ...optimization.errors] };
 }
 export function createClient(defaults: ListOptions = {}) {
   return { list: (options: ListOptions = {}) => list({ ...defaults, ...options }), check: (options: CheckOptions = {}) => check({ ...defaults, ...options }), audit: (options: AuditOptions = {}) => audit({ ...defaults, ...options }), dedupe: (options: DedupeOptions = {}) => dedupe({ ...defaults, ...options }), plan: async (ids: string[]) => (await import('./plan.js')).plan(ids, defaults), apply: async (review: import('./plan.js').UpdatePlan) => (await import('./transaction.js')).applyPlanWithBackend(review, (await import('./skills-backend.js')).createSkillsBackend(defaults), defaults), reviewSourceTrust: async (id: string) => (await import('./trust.js')).reviewSourceTrust(id, defaults), acceptSourceTrust: async (review: import('./trust.js').SourceTrustReview) => (await import('./trust.js')).acceptSourceTrust(review, defaults) };
