@@ -148,7 +148,7 @@ test('remote Git resolves over HTTP and offline mode makes no request', async t 
   await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
   let report = await check({ ...f.options, offline: true }); assert.equal(report.skills[0].status, 'unknown'); assert.equal(requests, 0);
   report = await check(f.options); assert.equal(report.skills[0].status, 'update_available'); assert.ok(requests > 0);
-  const { diffSkill, plan } = await import('../dist/index.js'); assert.match((await diffSkill('one', f.options)).patch, /remote update/);
+  const { diffSkill, plan, createClient, recover } = await import('../dist/index.js'); assert.match((await diffSkill('one', f.options)).patch, /remote update/);
   // Exercise the documented public API against a real lockfile in a separate project.
   await mkdir(path.join(repo, 'skills', 'two'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'other skill')); git('add', '.'); git('commit', '-m', 'add second');
   const branch = git('symbolic-ref', '--short', 'HEAD').trim(); const managed = path.join(f.root, 'managed'); await mkdir(managed);
@@ -161,9 +161,37 @@ test('remote Git resolves over HTTP and offline mode makes no request', async t 
   const { stageManagedProject } = await import('../dist/managed-staging.js'); const staged = await stageManagedProject(managedSkill, reviewed.items[0], originalLock, 'copy');
   assert.match(staged.files.get('SKILL.md').toString(), /later update/); assert.notDeepEqual(staged.lockData, originalLock);
   assert.deepEqual(await readFile(lockFile), originalLock); assert.equal(await digestSkill(managedOne), managedDigest); assert.equal(await readFile(path.join(managedTwo, 'SKILL.md'), 'utf8'), other);
-  await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'branch moved')); git('add', '.'); git('commit', '-m', 'move branch');
+  const update = await createClient(options).apply(reviewed); assert.equal(update[0].status, 'updated', update[0].error);
+  assert.match(await readFile(path.join(managedOne, 'SKILL.md'), 'utf8'), /later update/); assert.notDeepEqual(await readFile(lockFile), originalLock); assert.equal(await readFile(path.join(managedTwo, 'SKILL.md'), 'utf8'), other);
+  const inspected = spawnSync(process.execPath, [path.resolve('node_modules/skills/bin/cli.mjs'), 'list', '--json'], { cwd: managed, env: { ...process.env, HOME: f.home, USERPROFILE: f.home, DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' }, encoding: 'utf8' });
+  assert.equal(inspected.status, 0, inspected.stderr); assert.equal(JSON.parse(inspected.stdout).find(item => item.name === 'one').status, 'tracked');
+  assert.equal((await recover(reviewed.planId, reviewed.items[0].skillId, options)).status, 'recovered'); assert.deepEqual(await readFile(lockFile), originalLock); assert.equal(await digestSkill(managedOne), managedDigest);
+  const secondDigest = await digestSkill(managedTwo);
+  await writeFile(path.join(managed, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.claude/skills/one', uri, ref: branch, relativePath: 'skills/one', baselineDigest: managedDigest }, { path: '.claude/skills/two', uri, ref: branch, relativePath: 'skills/two', baselineDigest: secondDigest }] }));
+  await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'branch moved')); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'second update')); git('add', '.'); git('commit', '-m', 'move branch');
   await assert.rejects(stageManagedProject(managedSkill, reviewed.items[0], originalLock, 'copy'), /reviewed commit/);
   assert.deepEqual(await readFile(lockFile), originalLock); assert.equal(await digestSkill(managedOne), managedDigest);
+  const client = createClient(options); const twoPlan = await client.plan(['one', 'two']); const twoResults = await client.apply(twoPlan);
+  assert.deepEqual(twoResults.map(result => result.status), ['updated', 'updated'], JSON.stringify(twoResults));
+  assert.match(await readFile(path.join(managedOne, 'SKILL.md'), 'utf8'), /branch moved/); assert.match(await readFile(path.join(managedTwo, 'SKILL.md'), 'utf8'), /second update/);
+  const secondId = twoPlan.items.find(item => item.skillId !== reviewed.items[0].skillId).skillId;
+  await recover(twoPlan.planId, secondId, options); await recover(twoPlan.planId, reviewed.items[0].skillId, options);
+  assert.deepEqual(await readFile(lockFile), originalLock); assert.equal(await digestSkill(managedOne), managedDigest); assert.equal(await digestSkill(managedTwo), secondDigest);
+  if (process.platform !== 'win32') {
+    const { lstat, realpath } = await import('node:fs/promises');
+    await mkdir(path.join(repo, 'skills', 'three'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'three', 'SKILL.md'), skill('three', 'shared original')); git('add', '.'); git('commit', '-m', 'shared initial');
+    await mkdir(path.join(managed, '.cursor'), { recursive: true });
+    const sharedInstall = await sdk.installSkills(uri, { cwd: managed, ref: branch, scope: 'project', agents: ['claude-code', 'cursor'], skills: ['three'], mode: 'symlink', telemetry: false, duplicates: 'error', symlinks: 'reject' }); assert.equal(sharedInstall.failed.length, 0); assert.equal(sharedInstall.skipped.length, 0);
+    const sharedCanonical = path.join(managed, '.agents', 'skills', 'three'); const claudeAlias = path.join(managed, '.claude', 'skills', 'three'); const cursorAlias = path.join(managed, '.cursor', 'skills', 'three');
+    // Cursor's current SDK adapter uses the universal directory; also exercise a legacy alias.
+    await mkdir(path.dirname(cursorAlias), { recursive: true }); await symlink(sharedCanonical, cursorAlias, 'dir');
+    assert.equal((await lstat(claudeAlias)).isSymbolicLink(), true); assert.equal(await realpath(claudeAlias), await realpath(cursorAlias)); const sharedDigest = await digestSkill(sharedCanonical); const sharedLock = await readFile(lockFile);
+    await writeFile(path.join(managed, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.claude/skills/one', uri, ref: branch, relativePath: 'skills/one', baselineDigest: managedDigest }, { path: '.claude/skills/two', uri, ref: branch, relativePath: 'skills/two', baselineDigest: secondDigest }, { path: '.agents/skills/three', uri, ref: branch, relativePath: 'skills/three', baselineDigest: sharedDigest }] }));
+    await writeFile(path.join(repo, 'skills', 'three', 'SKILL.md'), skill('three', 'shared update')); git('add', '.'); git('commit', '-m', 'shared change');
+    const sharedPlan = await client.plan(['three']); const sharedResult = await client.apply(sharedPlan); assert.equal(sharedResult[0].status, 'updated', sharedResult[0].error);
+    assert.equal((await lstat(claudeAlias)).isSymbolicLink(), true); assert.equal(await realpath(claudeAlias), await realpath(cursorAlias)); assert.match(await readFile(path.join(cursorAlias, 'SKILL.md'), 'utf8'), /shared update/);
+    await recover(sharedPlan.planId, sharedPlan.items[0].skillId, options); assert.equal(await digestSkill(sharedCanonical), sharedDigest); assert.deepEqual(await readFile(lockFile), sharedLock);
+  }
 });
 
 test('plans freeze reviewed commits and block locally modified skills', async t => {
@@ -488,7 +516,7 @@ test('updates do not leave a skills-managed project lockfile inconsistent', asyn
   const installed = path.join(f.cwd, '.claude', 'skills', 'one'); const baselineDigest = await digestSkill(installed);
   await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.claude/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
   const lockFile = path.join(f.cwd, 'skills-lock.json'); const before = await readFile(lockFile, 'utf8'); const client = createClient({ ...f.options, stateDir }); const review = await client.plan(['one']);
-  assert.equal(review.items[0].decision, 'selected'); const result = await client.apply(review); assert.equal(result[0].status, 'blocked'); assert.match(result[0].error, /lockfile/);
+  assert.equal(review.items[0].decision, 'selected'); const result = await client.apply(review); assert.equal(result[0].status, 'blocked'); assert.match(result[0].error, /source|lockfile/i);
   assert.equal(await digestSkill(installed), baselineDigest); assert.equal(await readFile(lockFile, 'utf8'), before); await assert.rejects(readFile(path.join(stateDir, 'operations.jsonl')));
 });
 
@@ -510,7 +538,7 @@ test('global unmanaged skills can update while global skills-managed installs st
   await mkdir(path.join(repo, 'skills', 'two'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'changed')); git('add', '.'); git('commit', '-m', 'second');
   const secondDir = path.join(f.home, '.claude', 'skills', 'two'); const secondDigest = await digestSkill(secondDir);
   config.sources.push({ path: secondDir, uri: repo, ref: 'HEAD', relativePath: 'skills/two', baselineDigest: secondDigest }); await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
-  const blocked = await client.apply(await client.plan(['two'])); assert.equal(blocked[0].status, 'blocked'); assert.match(blocked[0].error, /global skills lockfile/); assert.equal(await digestSkill(secondDir), secondDigest);
+  const blocked = await client.apply(await client.plan(['two'])); assert.equal(blocked[0].status, 'blocked'); assert.match(blocked[0].error, /global skills lockfile/i); assert.equal(await digestSkill(secondDir), secondDigest);
 });
 
 test('transaction backs up and verifies related metadata with the skill', async t => {
@@ -553,4 +581,16 @@ test('recovery verifies and restores related project lock metadata', async t => 
   await writeFile(metadata, 'other edit'); await assert.rejects(recover(review.planId, review.items[0].skillId, options), /Metadata has changed/); assert.equal(await readFile(metadata, 'utf8'), 'other edit');
   await writeFile(metadata, 'after'); const result = await recover(review.planId, review.items[0].skillId, options);
   assert.equal(result.status, 'recovered'); assert.equal(await readFile(metadata, 'utf8'), 'before'); assert.equal(await digestSkill(installed), baselineDigest); assert.equal((await list(options))[0].state, 'tracked');
+});
+
+test('transaction rolls back metadata and skill when verification fails after metadata replacement', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js'); const { createHash } = await import('node:crypto');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const content = skill('one', 'approved'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), content); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed); const metadata = path.join(f.cwd, 'fixture-lock.json'); const configFile = path.join(f.cwd, '.update-skills.json'); await writeFile(metadata, 'before');
+  await writeFile(configFile, JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir }; const review = await plan(['one'], options); const before = `sha256:${createHash('sha256').update('before').digest('hex')}`;
+  const backend = { id: 'fixture', async supports() { return { supported: true, metadataPaths: [metadata] }; }, async apply() {}, async prepare(_item, info) { return { metadata: [{ path: metadata, beforeDigest: before, after: Buffer.from('after') }], async apply() { await writeFile(path.join(info.canonicalPath, 'SKILL.md'), content); await rm(configFile); } }; } };
+  const result = await applyPlanWithBackend(review, backend, options); assert.equal(result[0].status, 'rolled_back'); assert.equal(await readFile(metadata, 'utf8'), 'before'); assert.equal(await digestSkill(installed), baselineDigest);
 });

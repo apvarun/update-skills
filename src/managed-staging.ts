@@ -34,12 +34,14 @@ function unrelatedChange(before: unknown, after: unknown, entryPath: string[], c
 }
 async function totalBytes(dir: string): Promise<number> {
   let total = 0;
-  for (const item of await fs.readdir(dir, { withFileTypes: true })) {
-    const file = path.join(dir, item.name);
-    if (item.isDirectory()) total += await totalBytes(file);
-    else if (item.isFile()) total += (await fs.stat(file)).size;
-    if (total > 100_000_000) break;
-  }
+  try {
+    for (const item of await fs.readdir(dir, { withFileTypes: true })) {
+      const file = path.join(dir, item.name);
+      try { if (item.isDirectory()) total += await totalBytes(file); else if (item.isFile()) total += (await fs.stat(file)).size; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (total > 100_000_000) break;
+    }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   return total;
 }
 /** Run the public, pinned skills API in a disposable project and inspect its lock output. */

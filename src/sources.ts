@@ -102,12 +102,14 @@ export async function resolveCandidate(skill: SkillInstallation, options: Resolv
     let scan: Promise<void> | undefined;
     async function diskSize(dir: string): Promise<number> {
       let total = 0;
-      for (const item of await fs.readdir(dir, { withFileTypes: true })) {
-        const file = path.join(dir, item.name);
-        if (item.isDirectory()) total += await diskSize(file);
-        else if (item.isFile()) total += (await fs.stat(file)).size;
-        if (total > 100_000_000) return total;
-      }
+      try {
+        for (const item of await fs.readdir(dir, { withFileTypes: true })) {
+          const file = path.join(dir, item.name);
+          try { if (item.isDirectory()) total += await diskSize(file); else if (item.isFile()) total += (await fs.stat(file)).size; }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+          if (total > 100_000_000) return total;
+        }
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       return total;
     }
     const monitor = setInterval(() => {

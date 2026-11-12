@@ -9,8 +9,8 @@ import { z } from 'zod';
 import type { SkillInstallation, SourceRef } from './index.js';
 
 const PublicEntry = z.object({ name: z.string(), path: z.string(), scope: z.enum(['project', 'global']), source: z.string().optional() }).passthrough();
-interface SourcesResult { sources: Map<string, SourceRef>; managedPaths: Set<string>; status: 'absent' | 'available' | 'unknown' }
-const empty = (status: SourcesResult['status']): SourcesResult => ({ sources: new Map(), managedPaths: new Set(), status });
+interface SourcesResult { sources: Map<string, SourceRef>; managedPaths: Set<string>; ambiguousNames: Set<string>; status: 'absent' | 'available' | 'unknown' }
+const empty = (status: SourcesResult['status']): SourcesResult => ({ sources: new Map(), managedPaths: new Set(), ambiguousNames: new Set(), status });
 function sourceRef(value: string, cwd: string): SourceRef | null {
   if (path.isAbsolute(value) || value.startsWith('./') || value.startsWith('../')) return { provider: 'local', uri: path.resolve(cwd, value), ref: null, commit: null, relativePath: null };
   if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) return { provider: 'github', uri: `https://github.com/${value.replace(/\.git$/, '')}.git`, ref: null, commit: null, relativePath: null };
@@ -23,10 +23,11 @@ function sourceRef(value: string, cwd: string): SourceRef | null {
 }
 async function mapEntries(data: unknown, cwd: string, inventory: SkillInstallation[]): Promise<SourcesResult> {
   const parsed = z.array(PublicEntry).safeParse(data); if (!parsed.success) return empty('unknown');
-  const result = empty('available'); const observations = new Map<string, SourceRef[]>();
+  const result = empty('available'); const observations = new Map<string, SourceRef[]>(); const pathsByName = new Map<string, Set<string>>();
   for (const entry of parsed.data) {
-    if (entry.source === undefined) continue;
     let canonical: string; try { canonical = await fs.realpath(entry.path); } catch { continue; }
+    const paths = pathsByName.get(entry.name) ?? new Set<string>(); paths.add(canonical); pathsByName.set(entry.name, paths);
+    if (entry.source === undefined) continue;
     const matches = inventory.filter(skill => skill.canonicalPath === canonical && skill.name === entry.name);
     if (matches.length !== 1) continue;
     // Even an unsupported or ambiguous source means the lock may own the path.
@@ -35,6 +36,7 @@ async function mapEntries(data: unknown, cwd: string, inventory: SkillInstallati
     const source = sourceRef(entry.source, cwd); if (!source) continue;
     observations.set(canonical, [...(observations.get(canonical) ?? []), source]);
   }
+  for (const [name, paths] of pathsByName) if (paths.size > 1) result.ambiguousNames.add(name);
   for (const [canonical, values] of observations) if (new Set(values.map(value => JSON.stringify(value))).size === 1) result.sources.set(canonical, values[0]!);
   return result;
 }

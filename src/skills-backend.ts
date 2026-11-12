@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { digestSkill, manifest, type SkillInstallation } from './index.js';
+import { metadataDigest, readMetadata } from './metadata.js';
 import type { ResolvedCandidate } from './sources.js';
 
 const exec = promisify(execFile);
@@ -55,63 +56,81 @@ export async function stageWithSkills(skill: SkillInstallation, candidate: Resol
 
 /** Create the verified backend used by the SDK and CLI transaction runner. */
 export function createSkillsBackend(options: import('./index.js').ListOptions = {}): import('./transaction.js').UpdateBackend {
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const home = path.resolve(options.home ?? os.homedir());
+  const lockFile = path.join(cwd, 'skills-lock.json');
+  const under = (file: string, root: string) => { const relative = path.relative(root, file); return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)); };
+  async function verifyAliases(skill: SkillInstallation): Promise<void> {
+    for (const alias of skill.aliases) if (await fs.realpath(alias) !== skill.canonicalPath) throw new Error('Installation aliases changed during review.');
+  }
+  async function ownership(item: import('./plan.js').UpdatePlanItem, skill: SkillInstallation): Promise<{ managed: boolean; mode: 'copy' | 'symlink' }> {
+    await verifyAliases(skill);
+    const globalRoots = ['agents', 'claude', 'codex', 'cursor'].map(agent => path.join(home, `.${agent}`, 'skills'));
+    const globalRelevant = skill.scope === 'global' || [skill.canonicalPath, ...skill.aliases].some(file => globalRoots.some(root => under(file, root)));
+    const { readSkillsSources, readGlobalSkillsSources } = await import('./interoperability.js');
+    const upstream = await readSkillsSources(cwd, [skill]);
+    if (upstream.status === 'unknown') throw new Error('Skills lockfile status could not be verified.');
+    if (globalRelevant) {
+      const global = await readGlobalSkillsSources(home, cwd, [skill]);
+      if (global.status === 'unknown') throw new Error('Global skills lockfile status could not be verified.');
+      if (global.managedPaths.has(skill.canonicalPath)) throw new Error('Global skills lockfile updates are not yet supported.');
+    }
+    const managed = upstream.managedPaths.has(skill.canonicalPath);
+    if (!managed) return { managed: false, mode: 'copy' };
+    const source = upstream.sources.get(skill.canonicalPath);
+    if (!source?.uri || source.uri !== item.source.uri || upstream.ambiguousNames.has(skill.name)) throw new Error('Managed source identity is ambiguous or does not match the reviewed source.');
+    const projectReal = await fs.realpath(cwd);
+    if (skill.scope !== 'project' || !under(skill.canonicalPath, projectReal) || skill.aliases.some(alias => !under(alias, cwd))) throw new Error('Managed installation extends outside the project.');
+    if (!/^https?:\/\//i.test(source.uri) && !/^ssh:\/\//i.test(source.uri) && !/^git@[A-Za-z0-9.-]+:/.test(source.uri)) throw new Error('Managed updates require a supported Git remote.');
+    await readMetadata(lockFile);
+    let symlink = false;
+    for (const alias of skill.aliases) if ((await fs.lstat(alias)).isSymbolicLink()) symlink = true;
+    return { managed: true, mode: symlink ? 'symlink' : 'copy' };
+  }
+  async function resolve(item: import('./plan.js').UpdatePlanItem, skill: SkillInstallation) {
+    const { resolveCandidate } = await import('./sources.js'); const { loadConfig } = await import('./config.js');
+    const config = await loadConfig({ cwd: options.cwd, home: options.home });
+    if (!item.source.commit) throw new Error('A reviewed commit is required.');
+    const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
+    if (candidate.commit !== item.source.commit || candidate.candidateDigest !== item.candidateDigest) throw new Error('The approved candidate is unavailable or changed.');
+    if (process.platform === 'win32' && candidate.executableFiles.length) throw new Error('Executable candidate modes cannot be verified on Windows.');
+    return candidate;
+  }
   return {
     id: `skills-cli@${supportedVersion}`,
     async supports(item, skill) {
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name)) return { supported: false, reason: 'Skill name is unsupported by the backend.' };
-      const home = path.resolve(options.home ?? os.homedir());
-      const globalRoots = ['agents', 'claude', 'codex', 'cursor'].map(agent => path.join(home, `.${agent}`, 'skills'));
-      const under = (file: string, root: string) => { const relative = path.relative(root, file); return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)); };
-      const globalRelevant = skill.scope === 'global' || [skill.canonicalPath, ...skill.aliases].some(file => globalRoots.some(root => under(file, root)));
-      try {
-        const { readSkillsSources, readGlobalSkillsSources } = await import('./interoperability.js');
-        const upstream = await readSkillsSources(path.resolve(options.cwd ?? process.cwd()), [skill]);
-        if (upstream.status === 'unknown') return { supported: false, reason: 'Skills lockfile status could not be verified.' };
-        if (upstream.managedPaths.has(skill.canonicalPath)) return { supported: false, reason: 'This installation is managed by a skills lockfile; updating that metadata is not yet supported.' };
-        if (globalRelevant) {
-          const global = await readGlobalSkillsSources(home, path.resolve(options.cwd ?? process.cwd()), [skill]);
-          if (global.status === 'unknown') return { supported: false, reason: 'Global skills lockfile status could not be verified.' };
-          if (global.managedPaths.has(skill.canonicalPath)) return { supported: false, reason: 'This installation is managed by a global skills lockfile; updating that metadata is not yet supported.' };
-        }
-        await probeSkillsBackend();
-        if (!item.source.commit) return { supported: false, reason: 'A reviewed commit is required.' };
-        const { resolveCandidate } = await import('./sources.js');
-        const { loadConfig } = await import('./config.js');
-        const config = await loadConfig({ cwd: options.cwd, home: options.home });
-        const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
-        if (candidate.commit !== item.source.commit || candidate.candidateDigest !== item.candidateDigest) return { supported: false, reason: 'The approved candidate is unavailable or changed.' };
-        if (process.platform === 'win32' && candidate.executableFiles.length) return { supported: false, reason: 'Executable candidate modes cannot be verified on Windows.' };
-        return { supported: true };
-      } catch { return { supported: false, reason: 'The pinned skills backend is unavailable or incompatible.' }; }
+      try { await probeSkillsBackend(); const owner = await ownership(item, skill); await resolve(item, skill); return { supported: true, metadataPaths: owner.managed ? [lockFile] : [] }; }
+      catch (error) { return { supported: false, reason: error instanceof Error ? error.message : 'The pinned skills backend is unavailable or incompatible.' }; }
     },
-    async apply(item, skill) {
-      const { resolveCandidate } = await import('./sources.js');
-      const { loadConfig } = await import('./config.js');
-      const config = await loadConfig({ cwd: options.cwd, home: options.home });
-      if (!item.source.commit) throw new Error('A reviewed commit is required');
-      const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
-      if (candidate.commit !== item.source.commit || candidate.candidateDigest !== item.candidateDigest) throw new Error('Candidate differs from the approved plan');
-      if (process.platform === 'win32' && candidate.executableFiles.length) throw new Error('Executable candidate modes cannot be verified on Windows');
-      const staged = await stageWithSkills(skill, candidate);
-      if (await digestSkill(skill.canonicalPath) !== item.installedDigest) throw new Error('Installation changed before application');
-      const old = await manifest(skill.canonicalPath);
-      for (const file of old) await fs.unlink(path.join(skill.canonicalPath, ...file.path.split('/')));
-      const directories = new Set<string>();
-      for (const file of old) {
-        let dir = path.posix.dirname(file.path);
-        while (dir !== '.') { directories.add(dir); dir = path.posix.dirname(dir); }
-      }
-      for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
-        try { await fs.rmdir(path.join(skill.canonicalPath, ...dir.split('/'))); }
-        catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
-      }
-      for (const [name, content] of staged) {
-        const file = path.join(skill.canonicalPath, ...name.split('/'));
-        await fs.mkdir(path.dirname(file), { recursive: true });
-        const executable = candidate.executableFiles.includes(name);
-        await fs.writeFile(file, content, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
-        if (executable && process.platform !== 'win32') await fs.chmod(file, 0o755);
-      }
+    async apply() { throw new Error('The verified backend requires preparation.'); },
+    async prepare(item, skill) {
+      const owner = await ownership(item, skill); const candidate = await resolve(item, skill);
+      let files: Map<string, Buffer>; let metadata: import('./transaction.js').PreparedUpdate['metadata'] = [];
+      if (owner.managed) {
+        const before = await readMetadata(lockFile);
+        const verified = await ownership(item, skill);
+        if (!verified.managed || verified.mode !== owner.mode || metadataDigest((await readMetadata(lockFile)).content) !== metadataDigest(before.content)) throw new Error('Managed metadata changed during preparation.');
+        const staged = await (await import('./managed-staging.js')).stageManagedProject(skill, item, before.content, owner.mode);
+        files = staged.files; metadata = [{ path: lockFile, beforeDigest: metadataDigest(before.content), after: staged.lockData }];
+      } else files = await stageWithSkills(skill, candidate);
+      return { metadata, async apply() {
+        await verifyAliases(skill);
+        if (await digestSkill(skill.canonicalPath) !== item.installedDigest) throw new Error('Installation changed before application.');
+        const old = await manifest(skill.canonicalPath);
+        for (const file of old) await fs.unlink(path.join(skill.canonicalPath, ...file.path.split('/')));
+        const directories = new Set<string>();
+        for (const file of old) { let dir = path.posix.dirname(file.path); while (dir !== '.') { directories.add(dir); dir = path.posix.dirname(dir); } }
+        for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
+          try { await fs.rmdir(path.join(skill.canonicalPath, ...dir.split('/'))); }
+          catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
+        }
+        for (const [name, content] of files) {
+          const file = path.join(skill.canonicalPath, ...name.split('/')); await fs.mkdir(path.dirname(file), { recursive: true });
+          const executable = candidate.executableFiles.includes(name); await fs.writeFile(file, content, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
+          if (executable && process.platform !== 'win32') await fs.chmod(file, 0o755);
+        }
+      } };
     }
   };
 }
