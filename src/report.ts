@@ -15,12 +15,12 @@ interface Candidate { skillId: string; status: 'update_available' | 'up_to_date'
 interface Finding { skillId: string; severity: Severity }
 interface Detail { skillId: string; decision?: 'selected' | 'blocked' | 'skipped'; status?: string }
 
-function redact(text: string): string {
+export function redactText(text: string): string {
   return text.replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b/g, '[REDACTED]')
     .replace(/((?:api[_-]?key|secret|password|token)\s*[:=]\s*["']?)[^\s"']+/gi, '$1[REDACTED]');
 }
 function clean(value: unknown): unknown {
-  if (typeof value === 'string') return redact(value);
+  if (typeof value === 'string') return redactText(value);
   if (Array.isArray(value)) return value.map(clean);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clean(item)]));
   return value;

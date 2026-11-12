@@ -2,6 +2,7 @@
 import { Command, CommanderError } from 'commander';
 import { list, check, audit, dedupe, diffSkill, createClient, type ListOptions, type Severity } from './index.js';
 import { makeJsonReport } from './report.js';
+import { toSarif } from './sarif.js';
 import { doctor } from './doctor.js';
 import { recover } from './recovery.js';
 import { screenPlan, selectPlan, type UpdatePlan } from './plan.js';
@@ -36,9 +37,11 @@ common(program.command('check').description('Check for upstream changes').option
   else if (report.skills.some(skill => skill.status === 'unsupported')) process.exitCode = 6;
   else if (o.failOn && scan?.findings.some(finding => meetsThreshold(finding.severity, o.failOn))) process.exitCode = 1;
 });
-common(program.command('audit').description('Inspect skill content without executing it').option('--changed').option('--scanner <scanner>', 'builtin or snyk (Snyk uploads skill content)', 'builtin').option('--offline').option('--fail-on <severity>')).action(async o => {
+common(program.command('audit').description('Inspect skill content without executing it').option('--changed').option('--scanner <scanner>', 'builtin or snyk (Snyk uploads skill content)', 'builtin').option('--offline').option('--format <format>', 'text or sarif', 'text').option('--fail-on <severity>')).action(async o => {
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);
-  const report = await audit({ ...opts(o), scanner: o.scanner, changed: !!o.changed, offline: o.offline }); print('audit', report, !!o.json, report.errors, o.json ? await list(opts(o)) : []);
+  if (!['text', 'sarif'].includes(o.format) || (o.json && o.format === 'sarif')) throw new Error('Choose --json or --format sarif.');
+  const report = await audit({ ...opts(o), scanner: o.scanner, changed: !!o.changed, offline: o.offline }); if (o.format === 'sarif') console.log(JSON.stringify(toSarif(report, await list(opts(o)), { changed: !!o.changed }), null, 2));
+  else print('audit', report, !!o.json, report.errors, o.json ? await list(opts(o)) : []);
   if (report.scannerStatus === 'unknown') process.exitCode = report.scannerFailure === 'unsupported' ? 6 : 3;
   else if (o.failOn && report.findings.some(f => meetsThreshold(f.severity, o.failOn))) process.exitCode = 1;
 });

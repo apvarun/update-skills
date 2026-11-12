@@ -251,3 +251,5 @@ export type { RecoveryResult } from './recovery.js';
 
 export { similarityTokens, weightedJaccard, findSimilar } from './similarity.js';
 export type { SimilarityMatch } from './similarity.js';
+
+export { toSarif } from './sarif.js';
