@@ -783,3 +783,14 @@ test('configured scanners govern audits and immutable update plans', async t => 
   const offlinePlan = await plan(['one'], { ...f.options, offline: true }); assert.equal(offlinePlan.items[0].decision, 'blocked'); assert.match(offlinePlan.items[0].reasons.join(' '), /scanner.*unknown/i);
   config.security.externalScanners = ['unknown']; await writeConfig(); await assert.rejects(audit(f.options), /Invalid configuration/);
 });
+
+test('check respects fetch concurrency and preserves inventory order on failures', async t => {
+  const { createServer } = await import('node:http'); const f = await fixture(t); let active = 0; let maximum = 0;
+  const server = createServer((_req, res) => { active++; maximum = Math.max(maximum, active); setTimeout(() => { active--; res.writeHead(503); res.end(); }, 150); });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); t.after(() => new Promise(resolve => server.close(resolve)));
+  const uri = `http://127.0.0.1:${server.address().port}/owner/repo.git`; const sources = [];
+  for (const name of ['one', 'two', 'three']) { const dir = await add(f, name, name); sources.push({ path: `.agents/skills/${name}`, uri, ref: 'main', relativePath: `skills/${name}`, baselineDigest: await digestSkill(dir) }); }
+  const configFile = path.join(f.cwd, '.update-skills.json');
+  const run = async maxConcurrentFetches => { await writeFile(configFile, JSON.stringify({ schemaVersion: 1, sources, network: { maxConcurrentFetches } })); maximum = 0; const result = await check(f.options); assert.deepEqual(result.skills.map(value => value.skillId), (await list(f.options)).map(value => value.id)); assert.ok(result.skills.every(value => value.status === 'unknown')); return maximum; };
+  assert.equal(await run(1), 1); assert.equal(await run(2), 2);
+});

@@ -161,19 +161,25 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
   const skills = await list(discovery);
   const { resolveCandidate } = await import('./sources.js');
   const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
-  const results: CheckReport['skills'] = [];
-  for (const skill of skills) {
-    if (skill.provenanceChanged) { results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Recorded provenance changed and requires review.' }); continue; }
-    if (skill.state === 'unsupported') { results.push({ skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installed content is unsupported.' }); continue; }
-    if (!skill.source.uri) { results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Trusted provenance is unavailable.' }); continue; }
-    try {
-      const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
-      const updateAvailable = candidate.candidateDigest !== skill.installedDigest;
-      results.push({ skillId: skill.id, status: updateAvailable ? 'update_available' : 'up_to_date', updateAvailable, candidateDigest: candidate.candidateDigest, candidateCommit: candidate.commit, resolvedAt: candidate.resolvedAt, fromCache: candidate.fromCache, changedFiles: candidate.changedFiles });
-    } catch {
-      results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: (offline ?? config.network?.offline) ? 'No offline candidate is available.' : 'Source resolution failed or source type is unsupported.' });
+  const results: CheckReport['skills'] = new Array(skills.length);
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (true) {
+      const index = next++; if (index >= skills.length) return;
+      const skill = skills[index]!;
+      if (skill.provenanceChanged) { results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Recorded provenance changed and requires review.' }; continue; }
+      if (skill.state === 'unsupported') { results[index] = { skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installed content is unsupported.' }; continue; }
+      if (!skill.source.uri) { results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Trusted provenance is unavailable.' }; continue; }
+      try {
+        const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
+        const updateAvailable = candidate.candidateDigest !== skill.installedDigest;
+        results[index] = { skillId: skill.id, status: updateAvailable ? 'update_available' : 'up_to_date', updateAvailable, candidateDigest: candidate.candidateDigest, candidateCommit: candidate.commit, resolvedAt: candidate.resolvedAt, fromCache: candidate.fromCache, changedFiles: candidate.changedFiles };
+      } catch {
+        results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: (offline ?? config.network?.offline) ? 'No offline candidate is available.' : 'Source resolution failed or source type is unsupported.' };
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(skills.length, config.network?.maxConcurrentFetches ?? 4) }, () => worker()));
   return { skills: results, errors: [] };
 }
 
