@@ -110,7 +110,7 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
         const config = await (await import('./config.js')).loadConfig({ cwd: discovery.cwd, home: discovery.home });
         const provenance = config.sources?.find(source => source.uri === skill.source.uri && source.relativePath === skill.source.relativePath && source.ref === skill.source.ref && (path.resolve(discovery.cwd ?? process.cwd(), source.path) === skill.canonicalPath || skill.aliases.includes(path.resolve(discovery.cwd ?? process.cwd(), source.path))));
         if (!provenance) throw new Error('Provenance configuration changed during update');
-        await recordBaseline(root, skill.id, provenance.baselineDigest, afterDigest);
+        await recordBaseline(root, skill.id, provenance.baselineDigest, afterDigest, skill.canonicalPath, skill.source);
         result = { skillId: item.skillId, status: 'updated', beforeDigest, afterDigest };
       } catch {
         if (!backedUp) result = { skillId: item.skillId, status: 'failed', beforeDigest, error: 'Backup, operation log, or verification failed before application.' };

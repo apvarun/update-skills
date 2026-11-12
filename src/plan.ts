@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { list, loadConfig, scanText, FindingSchema, SourceRefSchema, type ListOptions, type SecurityFinding } from './index.js';
+import { list, loadConfig, scanText, provenanceFinding, FindingSchema, SourceRefSchema, type ListOptions, type SecurityFinding } from './index.js';
 import { selectSkill } from './diff.js';
 import { defaultCacheDir } from './cache.js';
 import { resolveCandidate, UnsafeCandidateError, type ResolvedCandidate } from './sources.js';
@@ -72,6 +72,7 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
   const items: UpdatePlanItem[] = []; const findings: SecurityFinding[] = [];
   for (const skill of selected) {
     const reasons: string[] = [];
+    const provenance = provenanceFinding(skill); if (provenance) { findings.push(provenance); reasons.push('Recorded provenance changed and requires review.'); }
     if (skill.state !== 'tracked') reasons.push(`Installation state is ${skill.state}; a verified clean baseline is required.`);
     let candidate: ResolvedCandidate | undefined;
     let candidateFindings: SecurityFinding[] = [];

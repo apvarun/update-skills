@@ -58,7 +58,7 @@ export async function recover(operationId: string, skillId: string, options: Lis
         if (metadataCurrent[index]!.digest !== entry.beforeDigest) await replaceMetadata(entry.path, metadataCurrent[index]!.digest, saved.content, entry.mode);
         metadataRestored++;
       }
-      await restoreBaseline(root, skillId, `${expectedBackup}.baselines.json`);
+      await restoreBaseline(root, skillId, `${expectedBackup}.baselines.json`, installation.canonicalPath);
     } catch {
       let rollbackFailed = false;
       for (let index = metadataRestored - 1; index >= 0; index--) {

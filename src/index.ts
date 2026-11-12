@@ -5,7 +5,7 @@ import os from 'node:os';
 import { z } from 'zod';
 import { parseDocument } from 'yaml';
 import { loadConfig } from './config.js';
-import { defaultStateDir, readState } from './state.js';
+import { defaultStateDir, physicalKey, readState, sameProvenance, sourceIdentity } from './state.js';
 import { defaultCacheDir } from './cache.js';
 
 export const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low', 'info', 'unknown']);
@@ -14,7 +14,7 @@ export const SkillStateSchema = z.enum(['tracked', 'modified', 'untracked', 'mis
 export type SkillState = z.infer<typeof SkillStateSchema>;
 export const SourceRefSchema = z.object({ provider: z.enum(['github', 'git', 'local', 'unknown']), uri: z.string().nullable(), ref: z.string().nullable(), commit: z.string().nullable(), relativePath: z.string().nullable() });
 export type SourceRef = z.infer<typeof SourceRefSchema>;
-export const SkillInstallationSchema = z.object({ id: z.string(), name: z.string(), description: z.string().optional(), canonicalPath: z.string(), aliases: z.array(z.string()), scope: z.enum(['project', 'global']), agents: z.array(z.string()), source: SourceRefSchema, installedDigest: z.string(), baselineDigest: z.string().optional(), state: SkillStateSchema });
+export const SkillInstallationSchema = z.object({ id: z.string(), name: z.string(), description: z.string().optional(), canonicalPath: z.string(), aliases: z.array(z.string()), scope: z.enum(['project', 'global']), agents: z.array(z.string()), source: SourceRefSchema, installedDigest: z.string(), baselineDigest: z.string().optional(), configuredBaselineDigest: z.string().optional(), provenanceChanged: z.boolean().optional(), previousSource: SourceRefSchema.optional(), previousConfiguredDigest: z.string().optional(), state: SkillStateSchema });
 export type SkillInstallation = z.infer<typeof SkillInstallationSchema>;
 export const ListOptionsSchema = z.object({ project: z.boolean().optional(), global: z.boolean().optional(), cwd: z.string().optional(), home: z.string().optional(), extraPaths: z.array(z.string()).optional(), stateDir: z.string().optional(), cacheDir: z.string().optional(), offline: z.boolean().optional() }).strict();
 export type ListOptions = z.infer<typeof ListOptionsSchema>;
@@ -132,7 +132,10 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       const stored = baselineState.baselines[id];
       if (baselineDigest && stored?.configuredDigest === baselineDigest) baselineDigest = stored.installedDigest;
       if (baselineDigest && state !== 'unsupported') state = digest === baselineDigest ? 'tracked' : 'modified';
-      found.set(canonical, { id, ...data, canonicalPath: canonical, aliases: [alias], scope: root.scope, agents: [root.agent], source, installedDigest: digest, ...(baselineDigest ? { baselineDigest } : {}), state });
+      const prior = baselineState.provenance[physicalKey(canonical)];
+      const provenanceChanged = !!prior && (!provenance || !sameProvenance({ source: prior.source, configuredDigest: prior.configuredDigest }, { source: sourceIdentity(source), configuredDigest: provenance.baselineDigest }));
+      if (provenanceChanged && state !== 'unsupported') state = 'unknown';
+      found.set(canonical, { id, ...data, canonicalPath: canonical, aliases: [alias], scope: root.scope, agents: [root.agent], source, installedDigest: digest, ...(baselineDigest ? { baselineDigest } : {}), ...(provenance ? { configuredBaselineDigest: provenance.baselineDigest } : {}), ...(provenanceChanged && prior ? { provenanceChanged: true, previousSource: { ...prior.source, commit: null }, previousConfiguredDigest: prior.configuredDigest } : {}), state });
     }
   }
   const inventory = [...found.values()];
@@ -156,6 +159,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
   const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
   const results: CheckReport['skills'] = [];
   for (const skill of skills) {
+    if (skill.provenanceChanged) { results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Recorded provenance changed and requires review.' }); continue; }
     if (skill.state === 'unsupported') { results.push({ skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installed content is unsupported.' }); continue; }
     if (!skill.source.uri) { results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Trusted provenance is unavailable.' }); continue; }
     try {
@@ -185,16 +189,23 @@ export function scanText(skillId: string, file: string, bytes: Buffer, introduce
   for (const [index, line] of lines.entries()) for (const rule of rules) if (rule.pattern.test(line)) findings.push({ id: `${rule.id}:${hash(`${skillId}\0${file}\0${index}`).slice(0, 12)}`, skillId, severity: rule.severity, kind: 'static_rule', title: rule.title, explanation: 'Heuristic match; inspect the referenced line in context. This is not a confirmed vulnerability.', source: 'builtin', confidence: ('confidence' in rule ? rule.confidence : undefined) ?? 'low', introducedByUpdate, evidence: { file, line: index + 1, ruleId: rule.id } });
   return findings;
 }
+export function provenanceFinding(skill: SkillInstallation): SecurityFinding | undefined {
+  if (!skill.provenanceChanged) return undefined;
+  return { id: `SEC007:${hash(skill.canonicalPath).slice(0, 12)}`, skillId: skill.id, severity: 'high', kind: 'provenance', title: 'Recorded provenance changed', explanation: 'The recorded source, reference, path, or configured baseline differs from the previously verified installation. Review the change before updating.', source: 'builtin', confidence: 'high', introducedByUpdate: null, evidence: { ruleId: 'SEC007' } };
+}
 export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
   const { scanner = 'builtin', changed, offline, ...discovery } = AuditOptionsSchema.parse(options);
   const skills = await list(discovery);
   if (scanner === 'snyk') {
     const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
-    return (await import('./snyk.js')).auditSnyk(skills, { changed: !!changed, offline: offline ?? config.network?.offline ?? false, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
+    const report = await (await import('./snyk.js')).auditSnyk(skills, { changed: !!changed, offline: offline ?? config.network?.offline ?? false, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
+    return { ...report, findings: [...skills.flatMap(skill => provenanceFinding(skill) ?? []), ...report.findings] };
   } const findings: SecurityFinding[] = []; const errors: string[] = [];
   const { resolveCandidate } = await import('./sources.js');
   const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
   for (const skill of skills) {
+    const provenance = provenanceFinding(skill); if (provenance) findings.push(provenance);
+    if (changed && skill.provenanceChanged) { errors.push(`Cannot resolve ${skill.id}: provenance changed.`); continue; }
     if (skill.state === 'unsupported') { errors.push(`Cannot inspect ${skill.id}: unsupported content`); continue; }
     try {
       if (changed) {

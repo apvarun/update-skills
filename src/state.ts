@@ -1,15 +1,20 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { SourceRef } from './index.js';
 import { z } from 'zod';
 
 const Digest = z.string().regex(/^sha256:[a-f0-9]{64}$/);
-const StateSchema = z.object({ schemaVersion: z.literal(1), baselines: z.record(z.string(), z.object({ configuredDigest: Digest, installedDigest: Digest }).strict()) }).strict();
+const SourceIdentitySchema = z.object({ provider: z.enum(['github', 'git', 'local', 'unknown']), uri: z.string().nullable(), ref: z.string().nullable(), relativePath: z.string().nullable() }).strict();
+const StateSchema = z.object({ schemaVersion: z.literal(1), baselines: z.record(z.string(), z.object({ configuredDigest: Digest, installedDigest: Digest }).strict()), provenance: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.object({ skillId: z.string().regex(/^skill:[a-f0-9]{24}$/), source: SourceIdentitySchema, configuredDigest: Digest }).strict()).default({}) }).strict();
+export function physicalKey(canonicalPath: string): string { const normalized = process.platform === 'win32' ? canonicalPath.toLowerCase() : canonicalPath; return createHash('sha256').update(normalized).digest('hex'); }
+export function sourceIdentity(source: SourceRef) { return { provider: source.provider, uri: source.uri, ref: source.ref, relativePath: source.relativePath }; }
+export function sameProvenance(left: { source: ReturnType<typeof sourceIdentity>; configuredDigest: string }, right: { source: ReturnType<typeof sourceIdentity>; configuredDigest: string }): boolean { return JSON.stringify(left) === JSON.stringify(right); }
 type State = z.infer<typeof StateSchema>;
 async function readStateFile(file: string): Promise<State> {
   try { return StateSchema.parse(JSON.parse(await fs.readFile(file, 'utf8'))); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { schemaVersion: 1, baselines: {} }; throw new Error('Update-skills baseline state is invalid or unreadable.'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { schemaVersion: 1, baselines: {}, provenance: {} }; throw new Error('Update-skills baseline state is invalid or unreadable.'); }
 }
 async function writeState(root: string, state: State): Promise<void> {
   const data = JSON.stringify(StateSchema.parse(state), null, 2) + '\n';
@@ -22,15 +27,19 @@ export function defaultStateDir(home = os.homedir()): string {
 }
 export async function readState(root: string): Promise<State> { return readStateFile(path.join(root, 'baselines.json')); }
 /** Called while the update write lock is held. */
-export async function recordBaseline(root: string, skillId: string, configuredDigest: string, installedDigest: string): Promise<void> {
-  const state = await readState(root); state.baselines[skillId] = { configuredDigest, installedDigest }; await writeState(root, state);
+export async function recordBaseline(root: string, skillId: string, configuredDigest: string, installedDigest: string, canonicalPath: string, source: SourceRef): Promise<void> {
+  const state = await readState(root); state.baselines[skillId] = { configuredDigest, installedDigest };
+  state.provenance[physicalKey(canonicalPath)] = { skillId, source: sourceIdentity(source), configuredDigest };
+  await writeState(root, state);
 }
 export async function readSnapshotBaseline(snapshotFile: string, skillId: string): Promise<State['baselines'][string] | undefined> { return (await readStateFile(snapshotFile)).baselines[skillId]; }
 /** Restore only this installation's prior baseline, preserving unrelated updates. */
-export async function restoreBaseline(root: string, skillId: string, snapshotFile: string): Promise<void> {
+export async function restoreBaseline(root: string, skillId: string, snapshotFile: string, canonicalPath: string): Promise<void> {
   const state = await readState(root); const previous = await readStateFile(snapshotFile);
   if (previous.baselines[skillId]) state.baselines[skillId] = previous.baselines[skillId];
   else delete state.baselines[skillId];
+  const key = physicalKey(canonicalPath);
+  if (previous.provenance[key]) state.provenance[key] = previous.provenance[key]; else delete state.provenance[key];
   await writeState(root, state);
 }
 

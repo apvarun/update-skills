@@ -713,3 +713,19 @@ test('SARIF audit output validates against the official schema and preserves unk
   const unknown = spawnSync(process.execPath, [cli, 'audit', '--project', '--scanner', 'snyk', '--offline', '--format', 'sarif'], { cwd: f.cwd, env, encoding: 'utf8' });
   assert.equal(unknown.status, 3); const failed = JSON.parse(unknown.stdout); assert.equal(validate(failed), true, JSON.stringify(validate.errors)); assert.equal(failed.runs[0].invocations[0].executionSuccessful, false); assert.equal(failed.properties.status, 'unknown');
 });
+
+test('recorded source or baseline changes produce SEC007 and block updates', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const candidate = skill('one', 'approved'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), candidate); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed); const configFile = path.join(f.cwd, '.update-skills.json');
+  const source = { path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }; const save = async () => writeFile(configFile, JSON.stringify({ schemaVersion: 1, sources: [source] })); await save();
+  const options = { ...f.options, stateDir }; const review = await plan(['one'], options); const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply(_item, info) { await writeFile(path.join(info.canonicalPath, 'SKILL.md'), candidate); } };
+  assert.equal((await applyPlanWithBackend(review, backend, options))[0].status, 'updated'); assert.equal((await list(options))[0].state, 'tracked');
+  source.ref = git('symbolic-ref', '--short', 'HEAD').trim(); await save();
+  let [item] = await list(options); assert.equal(item.state, 'unknown'); assert.equal(item.provenanceChanged, true); assert.equal(item.previousSource.ref, 'HEAD');
+  assert.equal((await check(options)).skills[0].status, 'unknown'); const audited = await audit(options); assert.equal(audited.findings.find(finding => finding.evidence?.ruleId === 'SEC007').kind, 'provenance');
+  const blocked = await plan(['one'], options); assert.equal(blocked.items[0].decision, 'blocked'); assert.equal(blocked.findings[0].evidence.ruleId, 'SEC007');
+  source.ref = 'HEAD'; await save(); [item] = await list(options); assert.equal(item.state, 'tracked');
+  source.baselineDigest = `sha256:${'a'.repeat(64)}`; await save(); [item] = await list(options); assert.equal(item.state, 'unknown'); assert.equal(item.provenanceChanged, true);
+});
