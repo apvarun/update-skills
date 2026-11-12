@@ -130,7 +130,7 @@ test('remote Git resolves over HTTP and offline mode makes no request', async t 
   const server = createServer((req, res) => {
     requests++;
     const url = new URL(req.url, 'http://localhost');
-    const backend = spawn('git', ['http-backend'], { env: { ...process.env, GIT_PROJECT_ROOT: f.root, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers['content-type'] ?? '', CONTENT_LENGTH: req.headers['content-length'] ?? '', GIT_CONFIG_NOSYSTEM: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const backend = spawn('git', ['http-backend'], { env: { ...process.env, GIT_PROJECT_ROOT: f.root, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: url.pathname.startsWith('/owner/') ? url.pathname.slice('/owner'.length) : url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers['content-type'] ?? '', CONTENT_LENGTH: req.headers['content-length'] ?? '', GIT_CONFIG_NOSYSTEM: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
     req.pipe(backend.stdin); let headers = Buffer.alloc(0); let sent = false;
     backend.stdout.on('data', chunk => {
       if (sent) { res.write(chunk); return; }
@@ -208,6 +208,25 @@ test('remote Git resolves over HTTP and offline mode makes no request', async t 
     assert.equal((await lstat(claudeAlias)).isSymbolicLink(), true); assert.equal(await realpath(claudeAlias), await realpath(cursorAlias)); assert.match(await readFile(path.join(cursorAlias, 'SKILL.md'), 'utf8'), /shared update/);
     await recover(sharedPlan.planId, sharedPlan.items[0].skillId, options); assert.equal(await digestSkill(sharedCanonical), sharedDigest); assert.deepEqual(await readFile(lockFile), sharedLock);
   }
+  // Exercise the global lock with the real public API in an isolated home.
+  const globalUri = `http://127.0.0.1:${server.address().port}/owner/repo.git`;
+  const globalHome = path.join(f.root, 'global-home'); await mkdir(globalHome);
+  const { promisify } = await import('node:util'); const { execFile } = await import('node:child_process');
+  const globalScript = `const sdk = await import(process.argv[1]); const result = await sdk.installSkills(process.argv[2], {cwd: process.argv[3], ref: process.argv[4], scope:'global', agents:['claude-code'], skills:['one','two'], mode:'copy', telemetry:false, duplicates:'error', symlinks:'reject'}); process.stdout.write(JSON.stringify(result));`;
+  const globalEnv = { ...process.env, HOME: globalHome, USERPROFILE: globalHome, XDG_CONFIG_HOME: path.join(globalHome, '.config'), XDG_CACHE_HOME: path.join(globalHome, '.cache'), DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' }; delete globalEnv.XDG_STATE_HOME;
+  const { stdout: globalOutput } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', globalScript, import.meta.resolve('skills'), globalUri, managed, branch], { env: globalEnv });
+  assert.equal(JSON.parse(globalOutput).failed.length, 0);
+  const globalOne = path.join(globalHome, '.claude', 'skills', 'one'); const globalTwo = path.join(globalHome, '.claude', 'skills', 'two');
+  const globalDigest = await digestSkill(globalOne); const otherGlobalDigest = await digestSkill(globalTwo); const globalLock = path.join(globalHome, '.agents', '.skill-lock.json'); const oldGlobalLock = await readFile(globalLock);
+  const globalConfigDir = path.join(f.root, 'global-config'); await mkdir(globalConfigDir);
+  await writeFile(path.join(globalConfigDir, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: globalOne, uri: globalUri, ref: branch, relativePath: 'skills/one', baselineDigest: globalDigest }] }));
+  await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'global update')); git('add', '.'); git('commit', '-m', 'global change');
+  const globalOptions = { cwd: globalConfigDir, home: globalHome, project: false, global: true, stateDir: path.join(f.root, 'global-state'), cacheDir: path.join(f.root, 'global-cache') };
+  const globalClient = createClient(globalOptions); const globalPlan = await globalClient.plan(['one']); const [globalResult] = await globalClient.apply(globalPlan);
+  assert.equal(globalResult.status, 'updated', globalResult.error); assert.match(await readFile(path.join(globalOne, 'SKILL.md'), 'utf8'), /global update/); assert.equal(await digestSkill(globalTwo), otherGlobalDigest);
+  const newLock = JSON.parse(await readFile(globalLock)); const oldLock = JSON.parse(oldGlobalLock); assert.deepEqual(newLock.skills.two, oldLock.skills.two); assert.notDeepEqual(newLock.skills.one, oldLock.skills.one);
+  assert.equal((await recover(globalPlan.planId, globalPlan.items[0].skillId, globalOptions)).status, 'recovered'); assert.equal(await digestSkill(globalOne), globalDigest); assert.deepEqual(await readFile(globalLock), oldGlobalLock);
+  await writeFile(globalLock, '{invalid'); const corruptPlan = await globalClient.plan(['one']); const [corruptResult] = await globalClient.apply(corruptPlan); assert.equal(corruptResult.status, 'blocked'); assert.match(corruptResult.error, /lockfile status/); assert.equal(await digestSkill(globalOne), globalDigest);
 });
 
 test('plans freeze reviewed commits and block locally modified skills', async t => {
@@ -554,7 +573,7 @@ test('global unmanaged skills can update while global skills-managed installs st
   await mkdir(path.join(repo, 'skills', 'two'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'changed')); git('add', '.'); git('commit', '-m', 'second');
   const secondDir = path.join(f.home, '.claude', 'skills', 'two'); const secondDigest = await digestSkill(secondDir);
   config.sources.push({ path: secondDir, uri: repo, ref: 'HEAD', relativePath: 'skills/two', baselineDigest: secondDigest }); await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
-  const blocked = await client.apply(await client.plan(['two'])); assert.equal(blocked[0].status, 'blocked'); assert.match(blocked[0].error, /global skills lockfile/i); assert.equal(await digestSkill(secondDir), secondDigest);
+  const blocked = await client.apply(await client.plan(['two'])); assert.equal(blocked[0].status, 'blocked'); assert.match(blocked[0].error, /source|lockfile/i); assert.equal(await digestSkill(secondDir), secondDigest);
 });
 
 test('transaction backs up and verifies related metadata with the skill', async t => {

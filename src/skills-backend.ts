@@ -7,6 +7,7 @@ import os from 'node:os';
 import { digestSkill, manifest, type SkillInstallation } from './index.js';
 import { defaultCacheDir } from './cache.js';
 import { metadataDigest, readMetadata } from './metadata.js';
+import { globalSkillsLockPath } from './interoperability.js';
 import type { ResolvedCandidate } from './sources.js';
 
 const exec = promisify(execFile);
@@ -60,33 +61,36 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const home = path.resolve(options.home ?? os.homedir());
   const lockFile = path.join(cwd, 'skills-lock.json');
+  const globalLock = globalSkillsLockPath(home);
   const under = (file: string, root: string) => { const relative = path.relative(root, file); return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)); };
   async function verifyAliases(skill: SkillInstallation): Promise<void> {
     for (const alias of skill.aliases) if (await fs.realpath(alias) !== skill.canonicalPath) throw new Error('Installation aliases changed during review.');
   }
-  async function ownership(item: import('./plan.js').UpdatePlanItem, skill: SkillInstallation): Promise<{ managed: boolean; mode: 'copy' | 'symlink' }> {
+  async function ownership(item: import('./plan.js').UpdatePlanItem, skill: SkillInstallation): Promise<{ managed: boolean; mode: 'copy' | 'symlink'; scope?: 'project' | 'global'; lockFile?: string }> {
     await verifyAliases(skill);
     const globalRoots = ['agents', 'claude', 'codex', 'cursor'].map(agent => path.join(home, `.${agent}`, 'skills'));
     const globalRelevant = skill.scope === 'global' || [skill.canonicalPath, ...skill.aliases].some(file => globalRoots.some(root => under(file, root)));
     const { readSkillsSources, readGlobalSkillsSources } = await import('./interoperability.js');
     const upstream = await readSkillsSources(cwd, [skill]);
     if (upstream.status === 'unknown') throw new Error('Skills lockfile status could not be verified.');
-    if (globalRelevant) {
-      const global = await readGlobalSkillsSources(home, cwd, [skill]);
-      if (global.status === 'unknown') throw new Error('Global skills lockfile status could not be verified.');
-      if (global.managedPaths.has(skill.canonicalPath)) throw new Error('Global skills lockfile updates are not yet supported.');
-    }
-    const managed = upstream.managedPaths.has(skill.canonicalPath);
-    if (!managed) return { managed: false, mode: 'copy' };
-    const source = upstream.sources.get(skill.canonicalPath);
-    if (!source?.uri || source.uri !== item.source.uri || upstream.ambiguousNames.has(skill.name)) throw new Error('Managed source identity is ambiguous or does not match the reviewed source.');
-    const projectReal = await fs.realpath(cwd);
-    if (skill.scope !== 'project' || !under(skill.canonicalPath, projectReal) || skill.aliases.some(alias => !under(alias, cwd))) throw new Error('Managed installation extends outside the project.');
+    const global = globalRelevant ? await readGlobalSkillsSources(home, cwd, [skill]) : undefined;
+    if (global?.status === 'unknown') throw new Error('Global skills lockfile status could not be verified.');
+    const projectManaged = upstream.managedPaths.has(skill.canonicalPath);
+    const globalManaged = global?.managedPaths.has(skill.canonicalPath) ?? false;
+    if (projectManaged && globalManaged) throw new Error('Installation is managed by both project and global lockfiles.');
+    if (!projectManaged && !globalManaged) return { managed: false, mode: 'copy' };
+    const scope = globalManaged ? 'global' : 'project';
+    const records = globalManaged ? global! : upstream;
+    const metadataFile = globalManaged ? globalLock : lockFile;
+    const source = records.sources.get(skill.canonicalPath);
+    if (!source?.uri || source.uri !== item.source.uri || records.ambiguousNames.has(skill.name)) throw new Error('Managed source identity is ambiguous or does not match the reviewed source.');
+    const root = scope === 'global' ? home : cwd; const rootReal = await fs.realpath(root);
+    if (skill.scope !== scope || !under(skill.canonicalPath, rootReal) || skill.aliases.some(alias => !under(alias, root))) throw new Error('Managed installation extends outside its scope.');
     if (!/^https?:\/\//i.test(source.uri) && !/^ssh:\/\//i.test(source.uri) && !/^git@[A-Za-z0-9.-]+:/.test(source.uri)) throw new Error('Managed updates require a supported Git remote.');
-    await readMetadata(lockFile);
+    await readMetadata(metadataFile);
     let symlink = false;
     for (const alias of skill.aliases) if ((await fs.lstat(alias)).isSymbolicLink()) symlink = true;
-    return { managed: true, mode: symlink ? 'symlink' : 'copy' };
+    return { managed: true, mode: symlink ? 'symlink' : 'copy', scope, lockFile: metadataFile };
   }
   async function resolve(item: import('./plan.js').UpdatePlanItem, skill: SkillInstallation) {
     const { resolveCandidate } = await import('./sources.js'); const { loadConfig } = await import('./config.js');
@@ -101,7 +105,7 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
     id: `skills-cli@${supportedVersion}`,
     async supports(item, skill) {
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name)) return { supported: false, reason: 'Skill name is unsupported by the backend.' };
-      try { await probeSkillsBackend(); const owner = await ownership(item, skill); const config = await (await import('./config.js')).loadConfig({ cwd: options.cwd, home: options.home }); if (owner.managed && (options.offline ?? config.network?.offline)) throw new Error('Managed lockfile updates cannot run offline.'); await resolve(item, skill); return { supported: true, metadataPaths: owner.managed ? [lockFile] : [] }; }
+      try { await probeSkillsBackend(); const owner = await ownership(item, skill); const config = await (await import('./config.js')).loadConfig({ cwd: options.cwd, home: options.home }); if (owner.managed && (options.offline ?? config.network?.offline)) throw new Error('Managed lockfile updates cannot run offline.'); await resolve(item, skill); return { supported: true, metadataPaths: owner.managed ? [owner.lockFile!] : [] }; }
       catch (error) { return { supported: false, reason: error instanceof Error ? error.message : 'The pinned skills backend is unavailable or incompatible.' }; }
     },
     async apply() { throw new Error('The verified backend requires preparation.'); },
@@ -111,11 +115,11 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
       const candidate = await resolve(item, skill);
       let files: Map<string, Buffer>; let metadata: import('./transaction.js').PreparedUpdate['metadata'] = [];
       if (owner.managed) {
-        const before = await readMetadata(lockFile);
+        const metadataFile = owner.lockFile!; const before = await readMetadata(metadataFile);
         const verified = await ownership(item, skill);
-        if (!verified.managed || verified.mode !== owner.mode || metadataDigest((await readMetadata(lockFile)).content) !== metadataDigest(before.content)) throw new Error('Managed metadata changed during preparation.');
-        const staged = await (await import('./managed-staging.js')).stageManagedProject(skill, item, before.content, owner.mode);
-        files = staged.files; metadata = [{ path: lockFile, beforeDigest: metadataDigest(before.content), after: staged.lockData }];
+        if (!verified.managed || verified.mode !== owner.mode || verified.lockFile !== metadataFile || verified.scope !== owner.scope || metadataDigest((await readMetadata(metadataFile)).content) !== metadataDigest(before.content)) throw new Error('Managed metadata changed during preparation.');
+        const staged = await (await import('./managed-staging.js')).stageManagedProject(skill, item, before.content, owner.mode, owner.scope);
+        files = staged.files; metadata = [{ path: metadataFile, beforeDigest: metadataDigest(before.content), after: staged.lockData }];
       } else files = await stageWithSkills(skill, candidate);
       return { metadata, async apply() {
         await verifyAliases(skill);

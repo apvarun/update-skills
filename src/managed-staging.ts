@@ -25,6 +25,10 @@ function skillEntryPath(value: unknown, name: string): string[] {
   if (matches.length !== 1) throw new Error('Could not uniquely identify the skill lock entry.');
   return matches[0]!;
 }
+function atPath(value: unknown, parts: string[]): unknown {
+  for (const part of parts) { if (!value || typeof value !== 'object') return undefined; value = (value as Record<string, unknown>)[part]; }
+  return value;
+}
 function unrelatedChange(before: unknown, after: unknown, entryPath: string[], current: string[] = []): boolean {
   if (JSON.stringify(before) === JSON.stringify(after)) return false;
   if (current.length >= entryPath.length && entryPath.every((part, index) => current[index] === part)) return false;
@@ -45,7 +49,7 @@ async function totalBytes(dir: string): Promise<number> {
   return total;
 }
 /** Run the public, pinned skills API in a disposable project and inspect its lock output. */
-export async function stageManagedProject(skill: SkillInstallation, item: UpdatePlanItem, lockData: Buffer, mode: 'copy' | 'symlink'): Promise<{ files: Map<string, Buffer>; lockData: Buffer }> {
+export async function stageManagedProject(skill: SkillInstallation, item: UpdatePlanItem, lockData: Buffer, mode: 'copy' | 'symlink', scope: 'project' | 'global' = 'project'): Promise<{ files: Map<string, Buffer>; lockData: Buffer }> {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name) || !item.source.uri || !item.source.ref || !item.source.commit || lockData.length > 10_000_000) throw new Error('Unsupported managed installation.');
   if (!/^https?:\/\//i.test(item.source.uri) && !/^ssh:\/\//i.test(item.source.uri) && !/^git@[A-Za-z0-9.-]+:/.test(item.source.uri)) throw new Error('Managed staging requires a Git remote.');
   let previous: unknown; try { previous = JSON.parse(lockData.toString('utf8')); } catch { throw new Error('Invalid project lockfile.'); }
@@ -56,23 +60,28 @@ export async function stageManagedProject(skill: SkillInstallation, item: Update
   const controller = new AbortController(); let scanning: Promise<void> | undefined; let exceeded = false;
   try {
     await Promise.all([fs.mkdir(project), fs.mkdir(home), fs.mkdir(scratch)]);
-    await fs.writeFile(path.join(project, 'skills-lock.json'), lockData, { flag: 'wx', mode: 0o600 });
-    const script = `const sdk = await import(process.argv[1]); if (sdk.version !== '1.8.1') throw new Error('version'); const result = await sdk.installSkills(process.argv[2], {cwd: process.argv[3], ref: process.argv[4], skills: [process.argv[5]], agents: ['claude-code'], scope: 'project', mode: process.argv[6], telemetry: false, duplicates: 'error', symlinks: 'reject', fullDepth: true}); process.stdout.write(JSON.stringify(result));`;
-    const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'), TMPDIR: scratch, TMP: scratch, TEMP: scratch, DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' };
+    const stagedLock = scope === 'global' ? path.join(home, '.agents', '.skill-lock.json') : path.join(project, 'skills-lock.json');
+    await fs.mkdir(path.dirname(stagedLock), { recursive: true });
+    await fs.writeFile(stagedLock, lockData, { flag: 'wx', mode: 0o600 });
+    const script = `const sdk = await import(process.argv[1]); if (sdk.version !== '1.8.1') throw new Error('version'); const result = await sdk.installSkills(process.argv[2], {cwd: process.argv[3], ref: process.argv[4], skills: [process.argv[5]], agents: ['claude-code'], scope: process.argv[7], mode: process.argv[6], telemetry: false, duplicates: 'error', symlinks: 'reject', fullDepth: true}); process.stdout.write(JSON.stringify(result));`;
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'), TMPDIR: scratch, TMP: scratch, TEMP: scratch, DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' };
+    delete env.XDG_STATE_HOME;
     const monitor = setInterval(() => { if (scanning) return; scanning = totalBytes(tmp).then(size => { if (size > 100_000_000) { exceeded = true; controller.abort(); } }).catch(() => controller.abort()).finally(() => { scanning = undefined; }); }, 100);
     let stdout: string;
-    try { ({ stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, sdkUrl, item.source.uri, project, item.source.ref, skill.name, mode], { env, timeout: 30000, maxBuffer: 1_000_000, signal: controller.signal })); }
+    try { ({ stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, sdkUrl, item.source.uri, project, item.source.ref, skill.name, mode, scope], { env, timeout: 30000, maxBuffer: 1_000_000, signal: controller.signal })); }
     catch { throw new Error(exceeded ? 'Managed staging exceeded its size limit.' : 'Managed staging failed or timed out.'); }
     finally { clearInterval(monitor); await scanning; }
     if (await totalBytes(tmp) > 100_000_000) throw new Error('Managed staging exceeded its size limit.');
     const result = SourceResult.parse(JSON.parse(stdout));
     if (result.source.commit !== item.source.commit || result.failed.length || result.skipped.length || result.installed.length !== 1) throw new Error('Managed backend did not install exactly the reviewed commit.');
     const staged = path.resolve(result.installed[0]!.canonicalPath ?? result.installed[0]!.path);
-    const relative = path.relative(project, staged);
+    const relative = path.relative(scope === 'global' ? home : project, staged);
     if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) throw new Error('Managed backend returned a path outside staging.');
     if (await digestSkill(staged) !== item.candidateDigest) throw new Error('Managed backend content differs from the reviewed candidate.');
-    const outputLock = await fs.readFile(path.join(project, 'skills-lock.json'));
-    if (outputLock.length > 10_000_000 || unrelatedChange(previous, JSON.parse(outputLock.toString('utf8')), entryPath)) throw new Error('Managed backend changed unrelated lock metadata.');
+    const outputLock = await fs.readFile(stagedLock);
+    const next = JSON.parse(outputLock.toString('utf8'));
+    if (outputLock.length > 10_000_000 || unrelatedChange(previous, next, entryPath)) throw new Error('Managed backend changed unrelated lock metadata.');
+    if (JSON.stringify(atPath(previous, entryPath)) === JSON.stringify(atPath(next, entryPath))) throw new Error('Managed backend did not update the selected lock entry.');
     const files = new Map<string, Buffer>(); for (const file of await manifest(staged)) files.set(file.path, await fs.readFile(path.join(staged, ...file.path.split('/'))));
     return { files, lockData: outputLock };
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }

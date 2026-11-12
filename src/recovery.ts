@@ -1,5 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { globalSkillsLockPath } from './interoperability.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { list, digestSkill, type ListOptions } from './index.js';
@@ -19,7 +21,7 @@ export async function recover(operationId: string, skillId: string, options: Lis
   const installation = (await list(options)).find(skill => skill.id === skillId && skill.canonicalPath === start.canonicalPath);
   if (!installation) throw new Error('Recovery requires the original installation to be discoverable.');
   const metadata = start.metadata ?? [];
-  const permittedLock = path.resolve(options.cwd ?? process.cwd(), 'skills-lock.json');
+  const permittedLock = installation.scope === 'global' ? globalSkillsLockPath(path.resolve(options.home ?? os.homedir())) : path.resolve(options.cwd ?? process.cwd(), 'skills-lock.json');
   if (metadata.length > 1 || metadata.some((entry, index) => entry.path !== permittedLock || entry.backupPath !== `${expectedBackup}.metadata-${index}`)) throw new Error('Recovery record contains unsupported metadata paths.');
   const release = await acquireWriteLocks(root, [installation.canonicalPath, ...metadata.map(entry => entry.path)]);
   try {

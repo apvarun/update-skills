@@ -55,15 +55,35 @@ export async function readSkillsSources(cwd: string, inventory: SkillInstallatio
   } catch (error) { return empty(!lockPresent && (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown'); }
 }
 
+/** The pinned backend uses XDG_STATE_HOME for the current user's global lock. */
+export function globalSkillsLockPath(home: string): string {
+  const customHome = path.resolve(home) !== path.resolve(os.homedir());
+  return !customHome && process.env.XDG_STATE_HOME ? path.join(path.resolve(process.env.XDG_STATE_HOME), 'skills', '.skill-lock.json') : path.join(home, '.agents', '.skill-lock.json');
+}
 /** Query global inventory in a subprocess so an explicit home never reads another user's paths. */
 export async function readGlobalSkillsSources(home: string, cwd: string, inventory: SkillInstallation[]): Promise<SourcesResult> {
   try {
+    let lockedNames = new Set<string>();
+    try {
+      const file = globalSkillsLockPath(home); const stat = await fs.lstat(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 10_000_000) return empty('unknown');
+      const content = await fs.readFile(file);
+      if (content.length > 10_000_000) return empty('unknown');
+      const lock = z.object({ version: z.literal(3), skills: z.record(z.string(), z.unknown()) }).passthrough().safeParse(JSON.parse(content.toString('utf8')));
+      if (!lock.success) return empty('unknown');
+      lockedNames = new Set(Object.keys(lock.data.skills));
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return empty('unknown'); }
     const require = createRequire(import.meta.url); const sdkUrl = pathToFileURL(require.resolve('skills')).href;
     const script = `const sdk = await import(process.argv[1]); let warned = false; if (sdk.version !== '1.8.1') throw new Error('version'); const result = await sdk.listSkills({cwd: process.argv[2], scope: 'global', config: {telemetry: false}, onWarning: () => { warned = true; }}); process.stdout.write(JSON.stringify({warned, skills: result.skills}));`;
     const customHome = path.resolve(home) !== path.resolve(os.homedir());
-    const env = { ...process.env, HOME: home, USERPROFILE: home, DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1', ...(customHome ? { XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache') } : {}) };
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1', ...(customHome ? { XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache') } : {}) };
+    if (customHome) delete env.XDG_STATE_HOME;
     const output = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, sdkUrl, cwd], { env, timeout: 5000, maxBuffer: 5_000_000 });
     const parsed = z.object({ warned: z.boolean(), skills: z.unknown() }).parse(JSON.parse(output.stdout));
-    return parsed.warned ? empty('unknown') : mapEntries(parsed.skills, cwd, inventory);
+    if (parsed.warned) return empty('unknown');
+    const result = await mapEntries(parsed.skills, cwd, inventory);
+    // A malformed or unsupported source must not turn a locked installation into an unmanaged one.
+    for (const skill of inventory) if (skill.scope === 'global' && lockedNames.has(skill.name)) result.managedPaths.add(skill.canonicalPath);
+    return result;
   } catch { return empty('unknown'); }
 }
