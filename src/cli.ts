@@ -5,6 +5,7 @@ import { makeJsonReport } from './report.js';
 import { toSarif } from './sarif.js';
 import { doctor } from './doctor.js';
 import { recover } from './recovery.js';
+import { reviewSourceTrust, acceptSourceTrust } from './trust.js';
 import { screenPlan, selectPlan, type UpdatePlan } from './plan.js';
 import { createSkillsBackend } from './skills-backend.js';
 import { buildReviewRows, runReview } from './tui.js';
@@ -112,6 +113,19 @@ common(program.command('update').description('Review and apply selected updates'
   if (results.some(result => result.status === 'failed' || result.status === 'rolled_back')) process.exitCode = 4;
   else if (results.some(result => result.status === 'blocked')) process.exitCode = 5;
   else if (unknown.length) process.exitCode = 3;
+});
+common(program.command('trust-source').argument('<skill>').description('Review and accept an intentional source change').option('--yes').option('--dry-run')).action(async (skill, o) => {
+  const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !o.json;
+  if (!o.dryRun && !o.yes && !interactive) { const errors = ['Non-interactive source trust requires --yes.']; print('trust-source', null, !!o.json, errors); if (!o.json) console.error(errors[0]); process.exitCode = 2; return; }
+  const review = await reviewSourceTrust(skill, opts(o));
+  if (o.dryRun) { print('trust-source', { dryRun: true, review }, !!o.json); return; }
+  if (interactive && !o.yes) {
+    console.log(JSON.stringify(review, null, 2));
+    const { createInterface } = await import('node:readline/promises'); const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    let answer: string; try { answer = await prompt.question('Accept this source change? Type yes to confirm: '); } finally { prompt.close(); }
+    if (answer.trim().toLowerCase() !== 'yes') { console.log('Source change not accepted.'); return; }
+  }
+  const result = await acceptSourceTrust(review, opts(o)); print('trust-source', result, !!o.json);
 });
 common(program.command('recover').argument('<operation-id>').argument('<skill-id>').description('Restore a verified retained backup')).action(async (operationId, skillId, o) => {
   try { const result = await recover(operationId, skillId, opts(o)); print('recover', result, !!o.json); }

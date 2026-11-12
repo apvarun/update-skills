@@ -237,7 +237,7 @@ export async function dedupe(options: DedupeOptions = {}): Promise<DedupeReport>
   return { groups: similar && !exact ? [] : [...groups.entries()].filter(([, items]) => items.length > 1).map(([digest, items]) => ({ digest, skills: items })).sort((a, b) => compare(a.digest, b.digest)), similar: overlap.matches, errors: overlap.errors };
 }
 export function createClient(defaults: ListOptions = {}) {
-  return { list: (options: ListOptions = {}) => list({ ...defaults, ...options }), check: (options: CheckOptions = {}) => check({ ...defaults, ...options }), audit: (options: AuditOptions = {}) => audit({ ...defaults, ...options }), dedupe: (options: DedupeOptions = {}) => dedupe({ ...defaults, ...options }), plan: async (ids: string[]) => (await import('./plan.js')).plan(ids, defaults), apply: async (review: import('./plan.js').UpdatePlan) => (await import('./transaction.js')).applyPlanWithBackend(review, (await import('./skills-backend.js')).createSkillsBackend(defaults), defaults) };
+  return { list: (options: ListOptions = {}) => list({ ...defaults, ...options }), check: (options: CheckOptions = {}) => check({ ...defaults, ...options }), audit: (options: AuditOptions = {}) => audit({ ...defaults, ...options }), dedupe: (options: DedupeOptions = {}) => dedupe({ ...defaults, ...options }), plan: async (ids: string[]) => (await import('./plan.js')).plan(ids, defaults), apply: async (review: import('./plan.js').UpdatePlan) => (await import('./transaction.js')).applyPlanWithBackend(review, (await import('./skills-backend.js')).createSkillsBackend(defaults), defaults), reviewSourceTrust: async (id: string) => (await import('./trust.js')).reviewSourceTrust(id, defaults), acceptSourceTrust: async (review: import('./trust.js').SourceTrustReview) => (await import('./trust.js')).acceptSourceTrust(review, defaults) };
 }
 export { ConfigSchema, loadConfig } from './config.js';
 export type { Config, SourceConfig } from './config.js';
@@ -265,3 +265,6 @@ export { similarityTokens, weightedJaccard, findSimilar } from './similarity.js'
 export type { SimilarityMatch } from './similarity.js';
 
 export { toSarif } from './sarif.js';
+
+export { reviewSourceTrust, acceptSourceTrust, SourceTrustReviewSchema } from './trust.js';
+export type { SourceTrustReview } from './trust.js';

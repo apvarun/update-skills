@@ -715,7 +715,7 @@ test('SARIF audit output validates against the official schema and preserves unk
 });
 
 test('recorded source or baseline changes produce SEC007 and block updates', async t => {
-  const { plan, applyPlanWithBackend } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const { plan, applyPlanWithBackend, reviewSourceTrust, acceptSourceTrust } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state', 'update-skills'); await mkdir(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
   await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const candidate = skill('one', 'approved'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), candidate); git('add', '.'); git('commit', '-m', 'candidate');
   const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed); const configFile = path.join(f.cwd, '.update-skills.json');
@@ -728,4 +728,14 @@ test('recorded source or baseline changes produce SEC007 and block updates', asy
   const blocked = await plan(['one'], options); assert.equal(blocked.items[0].decision, 'blocked'); assert.equal(blocked.findings[0].evidence.ruleId, 'SEC007');
   source.ref = 'HEAD'; await save(); [item] = await list(options); assert.equal(item.state, 'tracked');
   source.baselineDigest = `sha256:${'a'.repeat(64)}`; await save(); [item] = await list(options); assert.equal(item.state, 'unknown'); assert.equal(item.provenanceChanged, true);
+  source.baselineDigest = baselineDigest; source.ref = git('symbolic-ref', '--short', 'HEAD').trim(); await save();
+  const trust = await reviewSourceTrust('one', options); assert.equal(trust.previousSource.ref, 'HEAD'); assert.equal(trust.source.ref, source.ref);
+  const newRef = source.ref; source.ref = 'HEAD'; await save(); await assert.rejects(acceptSourceTrust(trust, options), /source change|review/i); source.ref = newRef; await save();
+  await writeFile(path.join(installed, 'local-edit'), 'do not overwrite'); await assert.rejects(acceptSourceTrust(trust, options), /local modifications/); await rm(path.join(installed, 'local-edit'));
+  const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_STATE_HOME: path.join(f.root, 'state'), XDG_CONFIG_HOME: path.join(f.root, 'config') }; const cli = path.resolve('dist/cli.js');
+  const denied = spawnSync(process.execPath, [cli, 'trust-source', 'one', '--project', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(denied.status, 2);
+  const preview = spawnSync(process.execPath, [cli, 'trust-source', 'one', '--project', '--dry-run', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(preview.status, 0, preview.stderr); assert.equal(JSON.parse(preview.stdout).data.review.source.ref, source.ref);
+  const accepted = spawnSync(process.execPath, [cli, 'trust-source', 'one', '--project', '--yes', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(accepted.status, 0, accepted.stderr); assert.equal(JSON.parse(accepted.stdout).data.status, 'trusted');
+  [item] = await list(options); assert.equal(item.state, 'tracked'); assert.equal(item.provenanceChanged, undefined); assert.equal(item.installedDigest, await digestSkill(installed));
+  const events = (await readFile(path.join(stateDir, 'operations.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse); assert.deepEqual(events.slice(-2).map(event => event.phase), ['source_trust_started', 'source_trusted']);
 });
