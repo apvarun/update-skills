@@ -194,17 +194,22 @@ export function provenanceFinding(skill: SkillInstallation): SecurityFinding | u
   return { id: `SEC007:${hash(skill.canonicalPath).slice(0, 12)}`, skillId: skill.id, severity: 'high', kind: 'provenance', title: 'Recorded provenance changed', explanation: 'The recorded source, reference, path, or configured baseline differs from the previously verified installation. Review the change before updating.', source: 'builtin', confidence: 'high', introducedByUpdate: null, evidence: { ruleId: 'SEC007' } };
 }
 export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
-  const { scanner = 'builtin', changed, offline, ...discovery } = AuditOptionsSchema.parse(options);
+  const { scanner, changed, offline, ...discovery } = AuditOptionsSchema.parse(options);
   const skills = await list(discovery);
-  if (scanner === 'snyk') {
-    const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
-    const report = await (await import('./snyk.js')).auditSnyk(skills, { changed: !!changed, offline: offline ?? config.network?.offline ?? false, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
-    return { ...report, findings: [...skills.flatMap(skill => provenanceFinding(skill) ?? []), ...report.findings] };
-  } const findings: SecurityFinding[] = []; const errors: string[] = [];
-  const { resolveCandidate } = await import('./sources.js');
   const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
+  const useBuiltin = scanner ? scanner === 'builtin' : config.security?.builtin !== false;
+  const useSnyk = scanner ? scanner === 'snyk' : (config.security?.externalScanners ?? []).includes('snyk');
+  const findings: SecurityFinding[] = skills.flatMap(skill => provenanceFinding(skill) ?? []);
+  const errors: string[] = [];
+  let scannerFailure: AuditReport['scannerFailure'];
+  if (!useBuiltin && !useSnyk) errors.push('No security scanner is enabled.');
+  if (useSnyk) {
+    const report = await (await import('./snyk.js')).auditSnyk(skills, { changed: !!changed, offline: offline ?? config.network?.offline ?? false, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
+    findings.push(...report.findings); errors.push(...report.errors); scannerFailure = report.scannerFailure;
+  }
+  if (!useBuiltin) return { findings, errors, scannerStatus: errors.length ? 'unknown' : 'complete', ...(scannerFailure ? { scannerFailure } : {}) };
+  const { resolveCandidate } = await import('./sources.js');
   for (const skill of skills) {
-    const provenance = provenanceFinding(skill); if (provenance) findings.push(provenance);
     if (changed && skill.provenanceChanged) { errors.push(`Cannot resolve ${skill.id}: provenance changed.`); continue; }
     if (skill.state === 'unsupported') { errors.push(`Cannot inspect ${skill.id}: unsupported content`); continue; }
     try {
@@ -225,7 +230,7 @@ export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
       errors.push(`Could not inspect ${skill.id}${changed ? ' candidate' : ''}`);
     }
   }
-  return { findings, errors, scannerStatus: errors.length ? 'unknown' : 'complete' };
+  return { findings, errors, scannerStatus: errors.length ? 'unknown' : 'complete', ...(scannerFailure ? { scannerFailure } : {}) };
 }
 export async function dedupe(options: DedupeOptions = {}): Promise<DedupeReport> {
   const { exact, similar, ...discovery } = DedupeOptionsSchema.parse(options);

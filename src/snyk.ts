@@ -98,6 +98,18 @@ export async function scanSnykFiles(scanner: { executable: string }, skill: Skil
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 }
 
+/** Scan the exact resolved candidate and compare it with the verified installation. */
+export async function scanSnykCandidate(skill: SkillInstallation, candidate: import('./sources.js').ResolvedCandidate, offline: boolean): Promise<SecurityFinding[]> {
+  if (offline) throw new Error('Snyk analysis is unavailable in offline mode.');
+  const scanner = await probeSnykScanner();
+  if (!process.env.SNYK_TOKEN) throw new Error('SNYK_TOKEN is required for the opt-in scanner.');
+  const previous = await scanSnykFiles(scanner, skill, await installedFiles(skill));
+  const findings = await scanSnykFiles(scanner, skill, candidate.files);
+  const keys = new Set(previous.map(f => `${f.evidence?.ruleId ?? ''}\0${f.evidence?.file ?? ''}`));
+  for (const finding of findings) finding.introducedByUpdate = keys.has(`${finding.evidence?.ruleId ?? ''}\0${finding.evidence?.file ?? ''}`) ? null : true;
+  return findings;
+}
+
 export async function auditSnyk(skills: SkillInstallation[], options: { changed: boolean; offline: boolean; timeoutMs?: number; cacheDir?: string }): Promise<import('./index.js').AuditReport> {
   if (options.offline) return { findings: [], errors: ['Snyk analysis is unavailable in offline mode.'], scannerStatus: 'unknown', scannerFailure: 'offline' };
   let scanner: Awaited<ReturnType<typeof probeSnykScanner>>;

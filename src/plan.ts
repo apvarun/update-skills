@@ -68,7 +68,7 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
   const selected = ids.map(id => selectSkill(inventory, id));
   if (new Set(selected.map(skill => skill.id)).size !== selected.length) throw new Error('A skill was selected more than once');
   const config = await loadConfig({ cwd: options.cwd, home: options.home });
-  const policy = { protectModified: config.updates?.protectModified ?? true, blockNewHighConfidenceHigh: config.security?.blockNewHighConfidenceHigh ?? true, blockUnknownProvenance: config.security?.blockUnknownProvenance ?? true };
+  const policy = { protectModified: config.updates?.protectModified ?? true, blockNewHighConfidenceHigh: config.security?.blockNewHighConfidenceHigh ?? true, blockUnknownProvenance: config.security?.blockUnknownProvenance ?? true, builtin: config.security?.builtin ?? true, externalScanners: config.security?.externalScanners ?? [] };
   const items: UpdatePlanItem[] = []; const findings: SecurityFinding[] = [];
   for (const skill of selected) {
     const reasons: string[] = [];
@@ -79,7 +79,12 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
     if (skill.state === 'tracked') {
       try {
         candidate = await resolveCandidate(skill, { offline: options.offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: options.cacheDir ?? defaultCacheDir(options.home) });
-        candidateFindings = await scanCandidate(skill, candidate);
+        if (policy.builtin) candidateFindings.push(...await scanCandidate(skill, candidate));
+        if (!policy.builtin && !policy.externalScanners.length) reasons.push('No security scanner is enabled; security status is unknown.');
+        if (policy.externalScanners.includes('snyk')) {
+          try { candidateFindings.push(...await (await import('./snyk.js')).scanSnykCandidate(skill, candidate, options.offline ?? config.network?.offline ?? false)); }
+          catch { reasons.push('Configured Snyk scanner did not complete; security status is unknown.'); }
+        }
         findings.push(...candidateFindings);
       } catch (error) {
         if (error instanceof UnsafeCandidateError) findings.push({ id: `SEC008:${hash(`${skill.id}\0${error.file}`).slice(0, 12)}`, skillId: skill.id, severity: 'high', kind: 'static_rule', title: 'Unsafe candidate path or symlink', explanation: 'Candidate content contains an unsafe path or symlink and cannot be inspected safely.', source: 'builtin', confidence: 'high', introducedByUpdate: true, evidence: { file: error.file, ruleId: 'SEC008' } });
@@ -87,7 +92,7 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
       }
     }
     if (candidate && candidate.candidateDigest === skill.installedDigest) reasons.push('Candidate matches installed content.');
-    if (candidateFindings.some(f => f.introducedByUpdate && f.confidence === 'high' && ['high', 'critical'].includes(f.severity))) reasons.push('New high-confidence, high-severity finding.');
+    if (policy.blockNewHighConfidenceHigh && candidateFindings.some(f => f.introducedByUpdate && f.confidence === 'high' && ['high', 'critical'].includes(f.severity))) reasons.push('New high-confidence, high-severity finding.');
     items.push({ skillId: skill.id, installedDigest: skill.installedDigest, candidateDigest: candidate?.candidateDigest ?? '', ...(candidate ? { resolvedAt: candidate.resolvedAt, fromCache: candidate.fromCache } : {}), source: { ...skill.source, commit: candidate?.commit ?? null }, decision: reasons.length ? 'blocked' : 'selected', reasons });
   }
   return deepFreeze(UpdatePlanSchema.parse({ schemaVersion: 1, planId: randomUUID(), createdAt: new Date().toISOString(), items, findings, policyHash: `sha256:${hash(JSON.stringify(policy))}` }));
