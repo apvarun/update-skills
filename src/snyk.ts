@@ -98,7 +98,7 @@ export async function scanSnykFiles(scanner: { executable: string }, skill: Skil
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 }
 
-export async function auditSnyk(skills: SkillInstallation[], options: { changed: boolean; offline: boolean; timeoutMs?: number }): Promise<import('./index.js').AuditReport> {
+export async function auditSnyk(skills: SkillInstallation[], options: { changed: boolean; offline: boolean; timeoutMs?: number; cacheDir?: string }): Promise<import('./index.js').AuditReport> {
   if (options.offline) return { findings: [], errors: ['Snyk analysis is unavailable in offline mode.'], scannerStatus: 'unknown', scannerFailure: 'offline' };
   let scanner: Awaited<ReturnType<typeof probeSnykScanner>>;
   try { scanner = await probeSnykScanner(); }
@@ -112,7 +112,7 @@ export async function auditSnyk(skills: SkillInstallation[], options: { changed:
       if (!options.changed) findings.push(...await scanSnykFiles(scanner, skill, current));
       else {
         const { resolveCandidate } = await import('./sources.js');
-        const candidate = await resolveCandidate(skill, { offline: false, timeoutMs: options.timeoutMs });
+        const candidate = await resolveCandidate(skill, { offline: false, timeoutMs: options.timeoutMs, cacheDir: options.cacheDir });
         if (!candidate.changedFiles.length) continue;
         const previous = await scanSnykFiles(scanner, skill, current);
         const candidateFindings = await scanSnykFiles(scanner, skill, candidate.files);

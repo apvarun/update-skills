@@ -3,16 +3,21 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { manifest, parseSkillMetadata, type SkillInstallation } from './index.js';
+import { defaultCacheDir, readCandidateCache, writeCandidateCache } from './cache.js';
 
 const exec = promisify(execFile);
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+function gitEnvironment(remote: boolean): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_ALLOW_PROTOCOL: remote ? 'https:http:ssh' : '', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ASKPASS: '', SSH_ASKPASS: '' };
+}
 export class UnsafeCandidateError extends Error { constructor(public readonly file: string) { super('Unsafe candidate path or symlink'); this.name = 'UnsafeCandidateError'; } }
 export interface FileChange { path: string; type: 'added' | 'modified' | 'deleted'; beforeDigest?: string; afterDigest?: string; isBinary: boolean; beforeExecutable?: boolean; afterExecutable?: boolean }
-export interface ResolvedCandidate { skillId: string; commit: string; candidateDigest: string; changedFiles: FileChange[]; files: Map<string, Buffer>; executableFiles: string[] }
+export interface ResolvedCandidate { skillId: string; commit: string; candidateDigest: string; changedFiles: FileChange[]; files: Map<string, Buffer>; executableFiles: string[]; resolvedAt: string; fromCache: boolean }
 
 /** Resolve a local Git repository using only immutable objects; no checkout or scripts. */
-export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000): Promise<ResolvedCandidate> {
+export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000, verifyObjects = false): Promise<ResolvedCandidate> {
   const { uri, ref, relativePath } = skill.source;
   if (!uri || !ref || !relativePath) throw new Error('Source URI, ref and relative path are required');
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(uri) || /^[^/]+@[^:]+:/.test(uri)) throw new Error('Remote Git resolution is not implemented');
@@ -22,10 +27,11 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
   const git = async (args: string[], maxBuffer = 50_000_000) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error('Git resolution timed out');
-    return (await exec('git', ['-C', path.resolve(uri), ...args], { encoding: 'buffer', timeout: remaining, maxBuffer, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' } })).stdout;
+    return (await exec('git', ['-C', path.resolve(uri), ...args], { encoding: 'buffer', timeout: remaining, maxBuffer, env: gitEnvironment(false) })).stdout;
   };
   const commit = (await git(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], 1024)).toString().trim();
   if (!/^[a-f0-9]{40,64}$/.test(commit)) throw new Error('Invalid resolved commit');
+  if (verifyObjects) await git(['fsck', '--no-reflogs', '--strict', commit], 1_000_000);
   const tree = (await git(['ls-tree', '-rz', '--full-tree', commit, ...(repositoryRoot ? [] : ['--', relativePath])], 5_000_000)).toString('utf8');
   const entries = tree.split('\0').filter(Boolean);
   if (entries.length > 5000) throw new Error('Candidate exceeds file count limit');
@@ -68,10 +74,10 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000)
     if (before === after && prior?.executable === afterExecutable) continue;
     changedFiles.push({ path: name, type: before ? after ? 'modified' : 'deleted' : 'added', ...(before ? { beforeDigest: before, beforeExecutable: prior?.executable } : {}), ...(after ? { afterDigest: after, afterExecutable } : {}), isBinary: data?.includes(0) ?? false });
   }
-  return { skillId: skill.id, commit, candidateDigest, changedFiles, files, executableFiles };
+  return { skillId: skill.id, commit, candidateDigest, changedFiles, files, executableFiles, resolvedAt: new Date().toISOString(), fromCache: false };
 }
 
-export interface ResolveOptions { offline?: boolean; timeoutMs?: number }
+export interface ResolveOptions { offline?: boolean; timeoutMs?: number; cacheDir?: string }
 const remotePattern = /^(https?|ssh):\/\//i;
 const scpPattern = /^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9._-]+:[^\\]/;
 
@@ -84,17 +90,25 @@ export async function resolveCandidate(skill: SkillInstallation, options: Resolv
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(uri)) throw new Error('Unsupported Git transport');
     return resolveLocalGit(skill, options.timeoutMs);
   }
-  if (options.offline) throw new Error('Remote candidate is unavailable offline');
   if (remotePattern.test(uri)) {
     const url = new URL(uri);
     if ((url.protocol !== 'ssh:' && url.username) || url.password || url.search || url.hash) throw new Error('Remote URLs must not contain credentials, query parameters, or fragments');
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) || ref.includes('..') || ref.endsWith('/') || ref.endsWith('.') || ref.includes('//') || ref.endsWith('.lock')) throw new Error('Invalid Git reference');
+  const cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir());
+  if (options.offline) {
+    try {
+      const cached = await readCandidateCache(cacheDir, skill.source);
+      const candidate = await resolveLocalGit({ ...skill, source: { ...skill.source, uri: cached.repo, ref: cached.index.commit } }, options.timeoutMs, true);
+      if (candidate.commit !== cached.index.commit || candidate.candidateDigest !== cached.index.candidateDigest) throw new Error('Cached candidate digest mismatch.');
+      return { ...candidate, resolvedAt: cached.index.resolvedAt, fromCache: true };
+    } catch { throw new Error('Remote candidate is unavailable offline.'); }
+  }
   const [{ promises: fs }, os] = await Promise.all([import('node:fs'), import('node:os')]);
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'update-skills-source-'));
   const timeout = options.timeoutMs ?? 15000;
   // Disable user-controlled URL rewrites and external helpers; never persist credentials.
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_ALLOW_PROTOCOL: 'https:http:ssh', GIT_ASKPASS: '', SSH_ASKPASS: '' };
+  const env = gitEnvironment(true);
   const start = Date.now();
   try {
     await exec('git', ['init', '--bare', '--quiet', tmp], { timeout, maxBuffer: 100_000, env });
@@ -126,6 +140,9 @@ export async function resolveCandidate(skill: SkillInstallation, options: Resolv
     } finally { clearInterval(monitor); await scan; }
     const remaining = timeout - (Date.now() - start);
     if (remaining <= 0) throw new Error('Remote resolution timed out');
-    return await resolveLocalGit({ ...skill, source: { ...skill.source, uri: tmp, ref: 'FETCH_HEAD' } }, remaining);
+    const candidate = await resolveLocalGit({ ...skill, source: { ...skill.source, uri: tmp, ref: 'FETCH_HEAD' } }, remaining);
+    // Cache failures never turn a successful online resolution into a false failure.
+    try { await writeCandidateCache(cacheDir, skill.source, tmp, candidate.commit, candidate.candidateDigest, candidate.resolvedAt); } catch { /* optional cache */ }
+    return candidate;
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 }

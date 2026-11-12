@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { parseDocument } from 'yaml';
 import { loadConfig } from './config.js';
 import { defaultStateDir, readState } from './state.js';
+import { defaultCacheDir } from './cache.js';
 
 export const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low', 'info', 'unknown']);
 export type Severity = z.infer<typeof SeveritySchema>;
@@ -15,7 +16,7 @@ export const SourceRefSchema = z.object({ provider: z.enum(['github', 'git', 'lo
 export type SourceRef = z.infer<typeof SourceRefSchema>;
 export const SkillInstallationSchema = z.object({ id: z.string(), name: z.string(), description: z.string().optional(), canonicalPath: z.string(), aliases: z.array(z.string()), scope: z.enum(['project', 'global']), agents: z.array(z.string()), source: SourceRefSchema, installedDigest: z.string(), baselineDigest: z.string().optional(), state: SkillStateSchema });
 export type SkillInstallation = z.infer<typeof SkillInstallationSchema>;
-export const ListOptionsSchema = z.object({ project: z.boolean().optional(), global: z.boolean().optional(), cwd: z.string().optional(), home: z.string().optional(), extraPaths: z.array(z.string()).optional(), stateDir: z.string().optional() }).strict();
+export const ListOptionsSchema = z.object({ project: z.boolean().optional(), global: z.boolean().optional(), cwd: z.string().optional(), home: z.string().optional(), extraPaths: z.array(z.string()).optional(), stateDir: z.string().optional(), cacheDir: z.string().optional(), offline: z.boolean().optional() }).strict();
 export type ListOptions = z.infer<typeof ListOptionsSchema>;
 export const CheckOptionsSchema = ListOptionsSchema.extend({ offline: z.boolean().optional() });
 export type CheckOptions = z.infer<typeof CheckOptionsSchema>;
@@ -25,7 +26,7 @@ export const DedupeOptionsSchema = ListOptionsSchema.extend({ exact: z.boolean()
 export type DedupeOptions = z.infer<typeof DedupeOptionsSchema>;
 export const FindingSchema = z.object({ id: z.string(), skillId: z.string(), severity: SeveritySchema, kind: z.enum(['confirmed_advisory', 'static_rule', 'external_scanner', 'provenance', 'dependency_advisory']), title: z.string(), explanation: z.string(), source: z.string(), confidence: z.enum(['high', 'medium', 'low']), introducedByUpdate: z.boolean().nullable(), evidence: z.object({ file: z.string().optional(), line: z.number().optional(), ruleId: z.string().optional(), advisoryUrl: z.string().optional() }).optional() });
 export type SecurityFinding = z.infer<typeof FindingSchema>;
-export const CheckReportSchema = z.object({ skills: z.array(z.object({ skillId: z.string(), status: z.enum(['unknown', 'update_available', 'up_to_date', 'unsupported']), updateAvailable: z.boolean().nullable(), reason: z.string().optional(), candidateDigest: z.string().optional(), candidateCommit: z.string().optional(), changedFiles: z.array(z.object({ path: z.string(), type: z.enum(['added', 'modified', 'deleted']), beforeDigest: z.string().optional(), afterDigest: z.string().optional(), isBinary: z.boolean(), beforeExecutable: z.boolean().optional(), afterExecutable: z.boolean().optional() })).optional() })), errors: z.array(z.string()) });
+export const CheckReportSchema = z.object({ skills: z.array(z.object({ skillId: z.string(), status: z.enum(['unknown', 'update_available', 'up_to_date', 'unsupported']), updateAvailable: z.boolean().nullable(), reason: z.string().optional(), candidateDigest: z.string().optional(), candidateCommit: z.string().optional(), resolvedAt: z.iso.datetime().optional(), fromCache: z.boolean().optional(), changedFiles: z.array(z.object({ path: z.string(), type: z.enum(['added', 'modified', 'deleted']), beforeDigest: z.string().optional(), afterDigest: z.string().optional(), isBinary: z.boolean(), beforeExecutable: z.boolean().optional(), afterExecutable: z.boolean().optional() })).optional() })), errors: z.array(z.string()) });
 export type CheckReport = z.infer<typeof CheckReportSchema>;
 export const AuditReportSchema = z.object({ findings: z.array(FindingSchema), errors: z.array(z.string()), scannerStatus: z.enum(['complete', 'unknown']), scannerFailure: z.enum(['unsupported', 'failed', 'offline']).optional() });
 export type AuditReport = z.infer<typeof AuditReportSchema>;
@@ -158,11 +159,11 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
     if (skill.state === 'unsupported') { results.push({ skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installed content is unsupported.' }); continue; }
     if (!skill.source.uri) { results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Trusted provenance is unavailable.' }); continue; }
     try {
-      const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs });
+      const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
       const updateAvailable = candidate.candidateDigest !== skill.installedDigest;
-      results.push({ skillId: skill.id, status: updateAvailable ? 'update_available' : 'up_to_date', updateAvailable, candidateDigest: candidate.candidateDigest, candidateCommit: candidate.commit, changedFiles: candidate.changedFiles });
+      results.push({ skillId: skill.id, status: updateAvailable ? 'update_available' : 'up_to_date', updateAvailable, candidateDigest: candidate.candidateDigest, candidateCommit: candidate.commit, resolvedAt: candidate.resolvedAt, fromCache: candidate.fromCache, changedFiles: candidate.changedFiles });
     } catch {
-      results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: offline ? 'No offline candidate is available.' : 'Source resolution failed or source type is unsupported.' });
+      results.push({ skillId: skill.id, status: 'unknown', updateAvailable: null, reason: (offline ?? config.network?.offline) ? 'No offline candidate is available.' : 'Source resolution failed or source type is unsupported.' });
     }
   }
   return { skills: results, errors: [] };
@@ -189,7 +190,7 @@ export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
   const skills = await list(discovery);
   if (scanner === 'snyk') {
     const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
-    return (await import('./snyk.js')).auditSnyk(skills, { changed: !!changed, offline: offline ?? config.network?.offline ?? false, timeoutMs: config.network?.timeoutMs });
+    return (await import('./snyk.js')).auditSnyk(skills, { changed: !!changed, offline: offline ?? config.network?.offline ?? false, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
   } const findings: SecurityFinding[] = []; const errors: string[] = [];
   const { resolveCandidate } = await import('./sources.js');
   const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
@@ -197,7 +198,7 @@ export async function audit(options: AuditOptions = {}): Promise<AuditReport> {
     if (skill.state === 'unsupported') { errors.push(`Cannot inspect ${skill.id}: unsupported content`); continue; }
     try {
       if (changed) {
-        const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs });
+        const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
         findings.push(...await (await import('./plan.js')).scanCandidate(skill, candidate));
       } else {
         for (const file of await manifest(skill.canonicalPath)) {

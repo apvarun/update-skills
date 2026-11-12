@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, symlink, rm, readFile, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, symlink, rm, readFile, realpath, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -12,7 +12,7 @@ async function fixture(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, 'home'); const cwd = path.join(root, 'project');
   await mkdir(home); await mkdir(path.join(cwd, '.agents', 'skills'), { recursive: true });
-  return { root, home, cwd, options: { cwd, home, project: true } };
+  return { root, home, cwd, options: { cwd, home, project: true, cacheDir: path.join(root, 'cache') } };
 }
 async function add(f, dir, name, body = '') {
   const location = path.join(f.cwd, '.agents', 'skills', dir); await mkdir(location, { recursive: true });
@@ -148,7 +148,21 @@ test('remote Git resolves over HTTP and offline mode makes no request', async t 
   await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
   let report = await check({ ...f.options, offline: true }); assert.equal(report.skills[0].status, 'unknown'); assert.equal(requests, 0);
   report = await check(f.options); assert.equal(report.skills[0].status, 'update_available'); assert.ok(requests > 0);
+  const online = report.skills[0]; const beforeOffline = requests;
+  const cached = await check({ ...f.options, offline: true }); assert.equal(cached.skills[0].status, 'update_available'); assert.equal(cached.skills[0].fromCache, true); assert.equal(cached.skills[0].candidateDigest, online.candidateDigest); assert.equal(cached.skills[0].resolvedAt, online.resolvedAt); assert.equal(requests, beforeOffline);
+  const cacheDir = path.join(f.options.cacheDir, 'sources');
+  const oldGitDir = process.env.GIT_DIR; process.env.GIT_DIR = path.join(f.root, 'unrelated');
+  try { assert.equal((await check({ ...f.options, offline: true })).skills[0].status, 'update_available'); } finally { if (oldGitDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = oldGitDir; }
+  const repository = (await readdir(cacheDir)).find(name => name.startsWith('repo-')); assert.ok(repository);
+  const gitConfig = path.join(cacheDir, repository, 'config'); const originalGitConfig = await readFile(gitConfig, 'utf8');
+  await writeFile(gitConfig, `${originalGitConfig}\n[include]\n  path = /tmp/untrusted\n`); assert.equal((await check({ ...f.options, offline: true })).skills[0].status, 'unknown'); assert.equal(requests, beforeOffline);
+  await writeFile(gitConfig, originalGitConfig);
+  for (const name of await readdir(cacheDir)) if (name.startsWith('index-')) { const file = path.join(cacheDir, name); const index = JSON.parse(await readFile(file, 'utf8')); index.candidateDigest = `sha256:${'0'.repeat(64)}`; await writeFile(file, JSON.stringify(index)); }
+  const corrupt = await check({ ...f.options, offline: true }); assert.equal(corrupt.skills[0].status, 'unknown'); assert.equal(requests, beforeOffline);
+  await check(f.options);
   const { diffSkill, plan, createClient, recover } = await import('../dist/index.js'); assert.match((await diffSkill('one', f.options)).patch, /remote update/);
+  const noNetwork = requests; const offlineClient = createClient({ ...f.options, offline: true, stateDir: path.join(f.root, 'offline-state') });
+  const offlineReview = await offlineClient.plan(['one']); const offlineResult = await offlineClient.apply(offlineReview); assert.equal(offlineResult[0].status, 'updated', offlineResult[0].error); assert.equal(requests, noNetwork);
   // Exercise the documented public API against a real lockfile in a separate project.
   await mkdir(path.join(repo, 'skills', 'two'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'other skill')); git('add', '.'); git('commit', '-m', 'add second');
   const branch = git('symbolic-ref', '--short', 'HEAD').trim(); const managed = path.join(f.root, 'managed'); await mkdir(managed);
@@ -157,7 +171,9 @@ test('remote Git resolves over HTTP and offline mode makes no request', async t 
   const lockFile = path.join(managed, 'skills-lock.json'); const originalLock = await readFile(lockFile);
   await writeFile(path.join(managed, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.claude/skills/one', uri, ref: branch, relativePath: 'skills/one', baselineDigest: managedDigest }] }));
   await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'later update')); git('add', '.'); git('commit', '-m', 'change one');
-  const options = { cwd: managed, home: f.home, project: true, stateDir: path.join(f.root, 'managed-state') }; const reviewed = await plan(['one'], options); const [managedSkill] = (await list(options)).filter(item => item.name === 'one');
+  const options = { cwd: managed, home: f.home, project: true, stateDir: path.join(f.root, 'managed-state'), cacheDir: path.join(f.root, 'managed-cache') }; const reviewed = await plan(['one'], options); const [managedSkill] = (await list(options)).filter(item => item.name === 'one');
+  const priorRequests = requests; const managedOffline = createClient({ ...options, offline: true }); const cachedPlan = await managedOffline.plan(['one']); assert.equal(cachedPlan.items[0].fromCache, true);
+  const offlineBlocked = await managedOffline.apply(cachedPlan); assert.equal(offlineBlocked[0].status, 'blocked'); assert.match(offlineBlocked[0].error, /offline/); assert.equal(requests, priorRequests); assert.deepEqual(await readFile(lockFile), originalLock);
   const { stageManagedProject } = await import('../dist/managed-staging.js'); const staged = await stageManagedProject(managedSkill, reviewed.items[0], originalLock, 'copy');
   assert.match(staged.files.get('SKILL.md').toString(), /later update/); assert.notDeepEqual(staged.lockData, originalLock);
   assert.deepEqual(await readFile(lockFile), originalLock); assert.equal(await digestSkill(managedOne), managedDigest); assert.equal(await readFile(path.join(managedTwo, 'SKILL.md'), 'utf8'), other);

@@ -4,9 +4,10 @@ import path from 'node:path';
 import { z } from 'zod';
 import { list, loadConfig, scanText, FindingSchema, SourceRefSchema, type ListOptions, type SecurityFinding } from './index.js';
 import { selectSkill } from './diff.js';
+import { defaultCacheDir } from './cache.js';
 import { resolveCandidate, UnsafeCandidateError, type ResolvedCandidate } from './sources.js';
 
-export const UpdatePlanItemSchema = z.object({ skillId: z.string(), installedDigest: z.string(), candidateDigest: z.string(), source: z.lazy(() => SourceRefSchema), decision: z.enum(['selected', 'skipped', 'blocked']), reasons: z.array(z.string()) }).strict();
+export const UpdatePlanItemSchema = z.object({ skillId: z.string(), installedDigest: z.string(), candidateDigest: z.string(), resolvedAt: z.iso.datetime().optional(), fromCache: z.boolean().optional(), source: z.lazy(() => SourceRefSchema), decision: z.enum(['selected', 'skipped', 'blocked']), reasons: z.array(z.string()) }).strict();
 export const UpdatePlanSchema = z.object({ schemaVersion: z.literal(1), planId: z.uuid(), createdAt: z.string(), items: z.array(UpdatePlanItemSchema), findings: z.array(z.lazy(() => FindingSchema)), policyHash: z.string() }).strict();
 export type UpdatePlan = z.infer<typeof UpdatePlanSchema>;
 export type UpdatePlanItem = z.infer<typeof UpdatePlanItemSchema>;
@@ -76,7 +77,7 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
     let candidateFindings: SecurityFinding[] = [];
     if (skill.state === 'tracked') {
       try {
-        candidate = await resolveCandidate(skill, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
+        candidate = await resolveCandidate(skill, { offline: options.offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: options.cacheDir ?? defaultCacheDir(options.home) });
         candidateFindings = await scanCandidate(skill, candidate);
         findings.push(...candidateFindings);
       } catch (error) {
@@ -86,7 +87,7 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
     }
     if (candidate && candidate.candidateDigest === skill.installedDigest) reasons.push('Candidate matches installed content.');
     if (candidateFindings.some(f => f.introducedByUpdate && f.confidence === 'high' && ['high', 'critical'].includes(f.severity))) reasons.push('New high-confidence, high-severity finding.');
-    items.push({ skillId: skill.id, installedDigest: skill.installedDigest, candidateDigest: candidate?.candidateDigest ?? '', source: { ...skill.source, commit: candidate?.commit ?? null }, decision: reasons.length ? 'blocked' : 'selected', reasons });
+    items.push({ skillId: skill.id, installedDigest: skill.installedDigest, candidateDigest: candidate?.candidateDigest ?? '', ...(candidate ? { resolvedAt: candidate.resolvedAt, fromCache: candidate.fromCache } : {}), source: { ...skill.source, commit: candidate?.commit ?? null }, decision: reasons.length ? 'blocked' : 'selected', reasons });
   }
   return deepFreeze(UpdatePlanSchema.parse({ schemaVersion: 1, planId: randomUUID(), createdAt: new Date().toISOString(), items, findings, policyHash: `sha256:${hash(JSON.stringify(policy))}` }));
 }

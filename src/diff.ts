@@ -3,9 +3,10 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import { list, loadConfig, type ListOptions, type SkillInstallation } from './index.js';
+import { defaultCacheDir } from './cache.js';
 import { resolveCandidate, type FileChange } from './sources.js';
 
-export interface SkillDiff { skillId: string; name: string; commit: string; candidateDigest: string; changes: FileChange[]; patch: string; truncated: boolean }
+export interface SkillDiff { skillId: string; name: string; commit: string; candidateDigest: string; resolvedAt: string; fromCache: boolean; changes: FileChange[]; patch: string; truncated: boolean }
 
 /** Resolve a name only if it identifies exactly one installation. */
 export function selectSkill(skills: SkillInstallation[], idOrName: string): SkillInstallation {
@@ -31,7 +32,7 @@ export async function diffSkill(idOrName: string, options: ListOptions & { stat?
   const { stat, ...discovery } = options;
   const skill = selectSkill(await list(discovery), idOrName);
   const config = await loadConfig({ cwd: discovery.cwd, home: discovery.home });
-  const candidate = await resolveCandidate(skill, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
+  const candidate = await resolveCandidate(skill, { offline: discovery.offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
   const changes: FileChange[] = [];
   const patches: string[] = [];
   let total = 0;
@@ -54,5 +55,5 @@ export async function diffSkill(idOrName: string, options: ListOptions & { stat?
     if (total + length > maxPatchBytes) { patches.push('Further diffs omitted (output limit).\n'); truncated = true; total = maxPatchBytes + 1; continue; }
     patches.push(patch); total += length;
   }
-  return { skillId: skill.id, name: skill.name, commit: candidate.commit, candidateDigest: candidate.candidateDigest, changes, patch: patches.join(''), truncated };
+  return { skillId: skill.id, name: skill.name, commit: candidate.commit, candidateDigest: candidate.candidateDigest, resolvedAt: candidate.resolvedAt, fromCache: candidate.fromCache, changes, patch: patches.join(''), truncated };
 }

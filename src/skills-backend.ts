@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { digestSkill, manifest, type SkillInstallation } from './index.js';
+import { defaultCacheDir } from './cache.js';
 import { metadataDigest, readMetadata } from './metadata.js';
 import type { ResolvedCandidate } from './sources.js';
 
@@ -91,7 +92,7 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
     const { resolveCandidate } = await import('./sources.js'); const { loadConfig } = await import('./config.js');
     const config = await loadConfig({ cwd: options.cwd, home: options.home });
     if (!item.source.commit) throw new Error('A reviewed commit is required.');
-    const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: config.network?.offline, timeoutMs: config.network?.timeoutMs });
+    const candidate = await resolveCandidate({ ...skill, source: { ...item.source, ref: item.source.commit } }, { offline: options.offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: options.cacheDir ?? defaultCacheDir(options.home) });
     if (candidate.commit !== item.source.commit || candidate.candidateDigest !== item.candidateDigest) throw new Error('The approved candidate is unavailable or changed.');
     if (process.platform === 'win32' && candidate.executableFiles.length) throw new Error('Executable candidate modes cannot be verified on Windows.');
     return candidate;
@@ -100,12 +101,14 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
     id: `skills-cli@${supportedVersion}`,
     async supports(item, skill) {
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name)) return { supported: false, reason: 'Skill name is unsupported by the backend.' };
-      try { await probeSkillsBackend(); const owner = await ownership(item, skill); await resolve(item, skill); return { supported: true, metadataPaths: owner.managed ? [lockFile] : [] }; }
+      try { await probeSkillsBackend(); const owner = await ownership(item, skill); const config = await (await import('./config.js')).loadConfig({ cwd: options.cwd, home: options.home }); if (owner.managed && (options.offline ?? config.network?.offline)) throw new Error('Managed lockfile updates cannot run offline.'); await resolve(item, skill); return { supported: true, metadataPaths: owner.managed ? [lockFile] : [] }; }
       catch (error) { return { supported: false, reason: error instanceof Error ? error.message : 'The pinned skills backend is unavailable or incompatible.' }; }
     },
     async apply() { throw new Error('The verified backend requires preparation.'); },
     async prepare(item, skill) {
-      const owner = await ownership(item, skill); const candidate = await resolve(item, skill);
+      const owner = await ownership(item, skill); const config = await (await import('./config.js')).loadConfig({ cwd: options.cwd, home: options.home });
+      if (owner.managed && (options.offline ?? config.network?.offline)) throw new Error('Managed lockfile updates cannot run offline.');
+      const candidate = await resolve(item, skill);
       let files: Map<string, Buffer>; let metadata: import('./transaction.js').PreparedUpdate['metadata'] = [];
       if (owner.managed) {
         const before = await readMetadata(lockFile);

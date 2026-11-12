@@ -7,11 +7,11 @@ export const JsonReportSchema = z.looseObject({
   tool: z.object({ name: z.literal('update-skills'), version: z.string() }),
   command: z.string(), status: z.enum(['success', 'findings', 'unknown', 'error']),
   summary: z.object({ installed: z.number().int().nonnegative(), updatesAvailable: z.number().int().nonnegative(), modified: z.number().int().nonnegative(), blocked: z.number().int().nonnegative(), findingsBySeverity: SeverityCountsSchema }),
-  skills: z.array(z.looseObject({ id: z.string(), name: z.string(), state: z.string(), updateStatus: z.enum(['update_available', 'up_to_date', 'unknown', 'unsupported']).nullable(), installedDigest: z.string(), candidateDigest: z.string().nullable(), candidateCommit: z.string().nullable(), policyDecision: z.enum(['allow', 'block', 'unknown']).nullable(), findings: z.array(z.unknown()) })),
+  skills: z.array(z.looseObject({ id: z.string(), name: z.string(), state: z.string(), updateStatus: z.enum(['update_available', 'up_to_date', 'unknown', 'unsupported']).nullable(), installedDigest: z.string(), candidateDigest: z.string().nullable(), candidateCommit: z.string().nullable(), resolvedAt: z.iso.datetime().nullable(), fromCache: z.boolean().nullable(), policyDecision: z.enum(['allow', 'block', 'unknown']).nullable(), findings: z.array(z.unknown()) })),
   errors: z.array(z.object({ code: z.string(), message: z.string() })), data: z.unknown()
 });
 export type JsonReport = z.infer<typeof JsonReportSchema>;
-interface Candidate { skillId: string; status: 'update_available' | 'up_to_date' | 'unknown' | 'unsupported'; candidateDigest?: string; candidateCommit?: string; reason?: string }
+interface Candidate { skillId: string; status: 'update_available' | 'up_to_date' | 'unknown' | 'unsupported'; candidateDigest?: string; candidateCommit?: string; resolvedAt?: string; fromCache?: boolean; reason?: string }
 interface Finding { skillId: string; severity: Severity }
 interface Detail { skillId: string; decision?: 'selected' | 'blocked' | 'skipped'; status?: string }
 
@@ -47,7 +47,7 @@ export function makeJsonReport(command: string, data: unknown, errors: string[] 
     const candidate = candidates.find(item => item.skillId === skill.id);
     const detail = details.find(item => item.skillId === skill.id);
     const decision = detail?.decision === 'selected' || detail?.status === 'updated' ? 'allow' as const : detail?.decision === 'blocked' || detail?.status === 'blocked' ? 'block' as const : null;
-    return { id: skill.id, name: skill.name, state: skill.state, updateStatus: candidate?.status ?? null, installedDigest: skill.installedDigest, candidateDigest: candidate?.candidateDigest ?? null, candidateCommit: candidate?.candidateCommit ?? null, policyDecision: decision, findings: findings.filter(item => item.skillId === skill.id) };
+    return { id: skill.id, name: skill.name, state: skill.state, updateStatus: candidate?.status ?? null, installedDigest: skill.installedDigest, candidateDigest: candidate?.candidateDigest ?? null, candidateCommit: candidate?.candidateCommit ?? null, resolvedAt: candidate?.resolvedAt ?? null, fromCache: candidate?.fromCache ?? null, policyDecision: decision, findings: findings.filter(item => item.skillId === skill.id) };
   }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const report = { schemaVersion: 1 as const, generatedAt: new Date().toISOString(), tool: { name: 'update-skills' as const, version: '0.1.0' }, command,
     status: errorMessages.length ? 'unknown' as const : findings.length || candidates.some(item => item.status === 'update_available') || (command === 'dedupe' && ((Array.isArray(object.groups) && object.groups.length > 0) || (Array.isArray(object.similar) && object.similar.length > 0))) ? 'findings' as const : 'success' as const,

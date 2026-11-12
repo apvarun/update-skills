@@ -3,7 +3,7 @@ import type { ReadStream, WriteStream } from 'node:tty';
 import type { CheckReport, SecurityFinding, SkillInstallation } from './index.js';
 import type { UpdatePlan } from './plan.js';
 
-export interface ReviewRow { skill: SkillInstallation; candidate: CheckReport['skills'][number] | undefined; decision: 'selected' | 'blocked' | 'unknown'; reasons: string[]; findings: SecurityFinding[] }
+export interface ReviewRow { skill: SkillInstallation; candidate: CheckReport['skills'][number] | undefined; decision: 'selected' | 'blocked' | 'unknown'; fromCache?: boolean; reasons: string[]; findings: SecurityFinding[] }
 const severityOrder = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
 const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 
@@ -21,7 +21,7 @@ export function buildReviewRows(inventory: SkillInstallation[], checked: CheckRe
   return inventory.map(skill => {
     const candidate = checked.skills.find(item => item.skillId === skill.id);
     const item = plan.items.find(value => value.skillId === skill.id);
-    return { skill, candidate, decision: item?.decision === 'selected' ? 'selected' : item?.decision === 'blocked' ? 'blocked' : 'unknown', reasons: item?.reasons ?? [], findings: plan.findings.filter(finding => finding.skillId === skill.id) };
+    return { skill, candidate, fromCache: item?.fromCache, decision: item?.decision === 'selected' ? 'selected' : item?.decision === 'blocked' ? 'blocked' : 'unknown', reasons: item?.reasons ?? [], findings: plan.findings.filter(finding => finding.skillId === skill.id) };
   });
 }
 
@@ -39,9 +39,9 @@ export async function runReview(rows: ReviewRow[], showDiff: (row: ReviewRow) =>
       const finding = [...row.findings].sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity))[0];
       const security = finding?.severity ?? (row.decision !== 'selected' ? 'unknown' : 'none');
       const check = row.decision !== 'selected' ? '[-]' : selection.selected.has(row.skill.id) ? '[x]' : '[ ]';
-      lines.push(`${start + offset === selection.cursor ? ' >' : '  '}  ${check}     ${safe(row.skill.name).slice(0, 24).padEnd(24)}  ${(row.candidate?.status ?? 'unknown').padEnd(17)}  ${security.padEnd(8)}  ${row.skill.state}`);
+      lines.push(`${start + offset === selection.cursor ? ' >' : '  '}  ${check}     ${safe(row.skill.name).slice(0, 24).padEnd(24)}  ${`${row.candidate?.status ?? 'unknown'}${row.fromCache ? '*' : ''}`.padEnd(17)}  ${security.padEnd(8)}  ${row.skill.state}`);
     });
-    lines.push('', `${selection.selected.size} selected${message ? ` — ${safe(message)}` : ''}`, '↑/↓ Move  Space Select  D Diff  S Security  A Eligible  N None  Enter Review  Q Quit');
+    lines.push('', `${selection.selected.size} selected${message ? ` — ${safe(message)}` : ''}`, '↑/↓ Move  Space Select  D Diff  S Security  A Eligible  N None  Enter Review  Q Quit', ...(rows.some(row => row.fromCache) ? ['* Cached candidate; open Diff for its resolution time.'] : []));
     output.write(`\x1b[2J\x1b[H${lines.join('\n')}\n`);
   };
   emitKeypressEvents(input); input.setRawMode(true); input.resume();

@@ -18,7 +18,7 @@ function meetsThreshold(severity: Severity, threshold: Severity): boolean {
   if (severity === 'unknown' || threshold === 'unknown') return severity === threshold;
   return ranked.indexOf(severity) <= ranked.indexOf(threshold);
 }
-function opts(o: { project?: boolean; global?: boolean }): ListOptions { return { ...(o.project ? { project: true } : {}), ...(o.global ? { global: true } : {}) }; }
+function opts(o: { project?: boolean; global?: boolean; offline?: boolean }): ListOptions { return { ...(o.offline ? { offline: true } : {}), ...(o.project ? { project: true } : {}), ...(o.global ? { global: true } : {}) }; }
 function print(command: string, data: unknown, json: boolean, errors: string[] = [], inventory: Awaited<ReturnType<typeof list>> = []) {
   if (json) console.log(JSON.stringify(makeJsonReport(command, data, errors, inventory), null, 2));
   else console.log(typeof data === 'string' ? data : JSON.stringify(data, null, 2));
@@ -53,7 +53,7 @@ common(program.command('doctor').description('Check local prerequisites')).actio
   if (!report.backend.supported || !report.node.supported) process.exitCode = 6;
   else if (!report.git.available || report.errors.length) process.exitCode = 3;
 });
-common(program.command('update').description('Review and apply selected updates').option('--only <names>').option('--all').option('--yes').option('--dry-run')).action(async o => {
+common(program.command('update').description('Review and apply selected updates').option('--only <names>').option('--all').option('--yes').option('--dry-run').option('--offline')).action(async o => {
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !o.json;
   if (o.only && o.all) throw new Error('Choose either --only or --all.');
   if (!interactive && !o.only && !(o.all && o.yes)) {
@@ -79,7 +79,7 @@ common(program.command('update').description('Review and apply selected updates'
       const diff = await diffSkill(row.skill.id, discovery);
       if (diff.commit !== item.source.commit || diff.candidateDigest !== item.candidateDigest) throw new Error('Candidate changed since review; restart the update.');
       const lines = (diff.patch || 'No textual changes.').split('\n');
-      return `${row.skill.name} — ${item.source.commit}\n${lines.slice(0, 200).join('\n')}${lines.length > 200 ? '\n[Diff view truncated; use the diff command for more.]' : ''}`;
+      return `${row.skill.name} — ${item.source.commit}${item.fromCache ? ` (cached ${item.resolvedAt})` : ''}\n${lines.slice(0, 200).join('\n')}${lines.length > 200 ? '\n[Diff view truncated; use the diff command for more.]' : ''}`;
     });
     if (!selected) { console.log('Update cancelled.'); return; }
     ids = selected;
@@ -117,7 +117,7 @@ common(program.command('recover').argument('<operation-id>').argument('<skill-id
   try { const result = await recover(operationId, skillId, opts(o)); print('recover', result, !!o.json); }
   catch (error) { const message = error instanceof Error ? error.message : 'Recovery failed.'; print('recover', null, !!o.json, [message]); if (!o.json) console.error(message); process.exitCode = /changed|overwrite|later update/i.test(message) ? 5 : 4; }
 });
-common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--format <format>', 'unified', 'unified')).action(async (skill, o) => {
+common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--offline').option('--format <format>', 'unified', 'unified')).action(async (skill, o) => {
   if (o.format !== 'unified') throw new Error('Only unified diff format is supported.');
   const result = await diffSkill(skill, { ...opts(o), stat: !!o.stat });
   const summary = result.changes.map(change => `${change.type}\t${change.path}${change.isBinary ? ' (binary)' : ''}`).join('\n');
