@@ -232,7 +232,7 @@ export type { FileChange, ResolvedCandidate } from './sources.js';
 export { diffSkill, selectSkill } from './diff.js';
 export type { SkillDiff } from './diff.js';
 
-export { plan, UpdatePlanSchema, UpdatePlanItemSchema } from './plan.js';
+export { plan, selectPlan, screenPlan, UpdatePlanSchema, UpdatePlanItemSchema } from './plan.js';
 export type { UpdatePlan, UpdatePlanItem } from './plan.js';
 export { applyPlanWithBackend } from './transaction.js';
 export type { UpdateBackend, UpdateResult, ApplyOptions } from './transaction.js';

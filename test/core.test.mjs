@@ -594,3 +594,54 @@ test('transaction rolls back metadata and skill when verification fails after me
   const backend = { id: 'fixture', async supports() { return { supported: true, metadataPaths: [metadata] }; }, async apply() {}, async prepare(_item, info) { return { metadata: [{ path: metadata, beforeDigest: before, after: Buffer.from('after') }], async apply() { await writeFile(path.join(info.canonicalPath, 'SKILL.md'), content); await rm(configFile); } }; } };
   const result = await applyPlanWithBackend(review, backend, options); assert.equal(result[0].status, 'rolled_back'); assert.equal(await readFile(metadata, 'utf8'), 'before'); assert.equal(await digestSkill(installed), baselineDigest);
 });
+
+test('interactive review selects only eligible rows and displays sanitized evidence', async t => {
+  const { PassThrough, Writable } = await import('node:stream'); const { ReviewSelection, runReview } = await import('../dist/tui.js');
+  const f = await fixture(t); await add(f, 'one', 'one'); await add(f, 'two', 'two'); await add(f, 'three', 'three');
+  const inventory = await list(f.options);
+  const rows = inventory.map((skill, index) => ({ skill, candidate: { skillId: skill.id, status: 'update_available', updateAvailable: true }, decision: index === 1 ? 'blocked' : 'selected', reasons: index === 1 ? ['modified'] : [], findings: [] }));
+  const selection = new ReviewSelection(rows); selection.all(); assert.equal(selection.selected.size, 2); selection.cursor = 1; selection.toggle(); assert.equal(selection.selected.size, 2); selection.none(); assert.equal(selection.selected.size, 0);
+  const input = new PassThrough(); input.isRaw = false; input.setRawMode = value => { input.isRaw = value; };
+  let outputText = ''; const output = new Writable({ write(chunk, _encoding, callback) { outputText += chunk.toString(); callback(); } }); output.rows = 24;
+  const running = runReview(rows, async () => 'changed\x1b[31m content', { input, output });
+  const key = name => input.emit('keypress', name, { name });
+  key('a'); key('down'); key('space'); key('s'); key('x'); key('d'); await new Promise(resolve => setImmediate(resolve)); key('x'); key('return');
+  const selected = await running; assert.equal(selected.length, 2); assert.equal(selected.includes(rows[1].skill.id), false); assert.equal(input.isRaw, false);
+  assert.match(outputText, /security/); assert.match(outputText, /changed\[31m content/); assert.doesNotMatch(outputText, /changed\x1b/);
+});
+
+test('reviewed plan selection retains candidate identity and rejects blocked entries', async t => {
+  const { plan, selectPlan } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
+  const a = await add(f, 'one', 'one'); await add(f, 'two', 'two'); const baselineDigest = await digestSkill(a);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const review = await plan(['one', 'two'], f.options); const selected = selectPlan(review, [review.items[0].skillId]);
+  assert.equal(selected.planId, review.planId); assert.equal(selected.items[0].candidateDigest, review.items[0].candidateDigest); assert.ok(Object.isFrozen(selected.items));
+  assert.throws(() => selectPlan(review, [review.items[1].skillId]), /ineligible/);
+});
+
+test('terminal review can select and cancel without changing installations', async t => {
+  if (process.platform === 'win32') return t.skip('PTY fixture requires a POSIX terminal');
+  if (spawnSync('python3', ['--version']).status !== 0) return t.skip('Python is unavailable');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const script = `import os, pty, select, signal, sys, time\npid, fd = pty.fork()\nif pid == 0:\n os.chdir(sys.argv[2]); os.execv(sys.argv[1], [sys.argv[1], sys.argv[3], 'update', '--project'])\nbuf = b''; step = 0; deadline = time.monotonic() + 20\nwhile time.monotonic() < deadline:\n ready, _, _ = select.select([fd], [], [], .1)\n if ready:\n  try: data = os.read(fd, 65536)\n  except OSError: data = b''\n  if not data: break\n  buf += data\n  if step == 0 and b'Enter Review' in buf: os.write(fd, b'a\\r'); step = 1\n  if step == 1 and b'Type yes to confirm' in buf: os.write(fd, b'no\\r'); step = 2\n done, status = os.waitpid(pid, os.WNOHANG)\n if done: break\nelse:\n os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); sys.exit(2)\nsys.stdout.buffer.write(buf)\nif step != 2 or b'Update cancelled.' not in buf: sys.exit(3)\n`;
+  const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_STATE_HOME: path.join(f.root, 'state'), XDG_CONFIG_HOME: path.join(f.root, 'config') };
+  const result = spawnSync('python3', ['-c', script, process.execPath, f.cwd, path.resolve('dist/cli.js')], { env, encoding: 'utf8', timeout: 25000 });
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`); assert.equal(await digestSkill(installed), baselineDigest);
+  await assert.rejects(readFile(path.join(env.XDG_STATE_HOME, 'update-skills', 'operations.jsonl')));
+});
+
+test('backend-incompatible plans are blocked before interactive selection', async t => {
+  const { plan, screenPlan } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const review = await plan(['one'], f.options); const backend = { id: 'fixture', async supports() { return { supported: false, reason: 'Incompatible version' }; }, async apply() { throw new Error('must not apply'); } };
+  const screened = await screenPlan(review, await list(f.options), backend); assert.equal(screened.items[0].decision, 'blocked'); assert.match(screened.items[0].reasons[0], /Incompatible/); assert.equal(review.items[0].decision, 'selected');
+});

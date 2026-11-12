@@ -90,3 +90,26 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
   }
   return deepFreeze(UpdatePlanSchema.parse({ schemaVersion: 1, planId: randomUUID(), createdAt: new Date().toISOString(), items, findings, policyHash: `sha256:${hash(JSON.stringify(policy))}` }));
 }
+
+/** Retain the exact reviewed candidates and findings for the selected subset. */
+export function selectPlan(review: UpdatePlan, ids: string[]): UpdatePlan {
+  const selected = new Set(ids);
+  if (!ids.length || selected.size !== ids.length) throw new Error('Select distinct eligible skills.');
+  const items = review.items.filter(item => selected.has(item.skillId));
+  if (items.length !== ids.length || items.some(item => item.decision !== 'selected')) throw new Error('Selection contains an ineligible skill.');
+  return deepFreeze(UpdatePlanSchema.parse({ ...review, items, findings: review.findings.filter(finding => selected.has(finding.skillId)) }));
+}
+
+/** Check backend compatibility before presenting selectable or dry-run items. */
+export async function screenPlan(review: UpdatePlan, inventory: Awaited<ReturnType<typeof list>>, backend: import('./transaction.js').UpdateBackend): Promise<UpdatePlan> {
+  const items: UpdatePlanItem[] = [];
+  for (const item of review.items) {
+    if (item.decision !== 'selected') { items.push(item); continue; }
+    const skill = inventory.find(value => value.id === item.skillId);
+    let support: { supported: boolean; reason?: string };
+    try { support = skill ? await backend.supports(item, skill) : { supported: false, reason: 'Installation no longer exists.' }; }
+    catch { support = { supported: false, reason: 'Backend compatibility could not be verified.' }; }
+    items.push(support.supported ? item : { ...item, decision: 'blocked', reasons: [...item.reasons, support.reason ?? 'Backend does not support this installation.'] });
+  }
+  return deepFreeze(UpdatePlanSchema.parse({ ...review, items }));
+}
