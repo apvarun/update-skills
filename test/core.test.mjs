@@ -539,3 +539,18 @@ test('metadata changed during application is preserved while skill rollback is a
   const result = await applyPlanWithBackend(review, backend, options); assert.equal(result[0].status, 'failed'); assert.match(result[0].error, /incomplete/);
   assert.equal(await readFile(metadata, 'utf8'), 'concurrent edit'); assert.equal(await digestSkill(installed), baselineDigest);
 });
+
+test('recovery verifies and restores related project lock metadata', async t => {
+  const { plan, applyPlanWithBackend, recover } = await import('../dist/index.js'); const { createHash } = await import('node:crypto');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); const content = skill('one', 'approved'); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), content); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed); const metadata = path.join(f.cwd, 'skills-lock.json'); await writeFile(metadata, 'before');
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir }; const review = await plan(['one'], options); const digest = value => `sha256:${createHash('sha256').update(value).digest('hex')}`;
+  const backend = { id: 'fixture', async supports() { return { supported: true, metadataPaths: [metadata] }; }, async apply() {}, async prepare(_item, info) { return { metadata: [{ path: metadata, beforeDigest: digest('before'), after: Buffer.from('after') }], async apply() { await writeFile(path.join(info.canonicalPath, 'SKILL.md'), content); } }; } };
+  assert.equal((await applyPlanWithBackend(review, backend, options))[0].status, 'updated');
+  await writeFile(metadata, 'other edit'); await assert.rejects(recover(review.planId, review.items[0].skillId, options), /Metadata has changed/); assert.equal(await readFile(metadata, 'utf8'), 'other edit');
+  await writeFile(metadata, 'after'); const result = await recover(review.planId, review.items[0].skillId, options);
+  assert.equal(result.status, 'recovered'); assert.equal(await readFile(metadata, 'utf8'), 'before'); assert.equal(await digestSkill(installed), baselineDigest); assert.equal((await list(options))[0].state, 'tracked');
+});
