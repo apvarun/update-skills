@@ -851,3 +851,9 @@ test('configuration rejects attempts to disable mandatory update safeguards', as
     await assert.rejects(loadConfig({ cwd: f.cwd, home: f.home }), new RegExp(`${option} cannot be disabled`));
   }
 });
+
+test('audit reports encoded shell execution with evidence', async t => {
+  const f = await fixture(t); await add(f, 'one', 'one', 'echo ZWNobyBoZWxsbw== | base64 --decode | sh');
+  const report = await audit(f.options); const finding = report.findings.find(item => item.evidence?.ruleId === 'SEC002');
+  assert.equal(finding.title, 'Encoded shell execution'); assert.equal(finding.evidence.file, 'SKILL.md'); assert.equal(finding.evidence.line, 5); assert.equal(finding.kind, 'static_rule');
+});

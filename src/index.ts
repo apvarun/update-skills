@@ -188,6 +188,7 @@ const rules = [
   { id: 'SEC001', severity: 'high' as const, confidence: 'high' as const, title: 'Possible credential exfiltration via HTTP', pattern: /\bcurl\b(?=.*(?:--data(?:-raw|-urlencode)?|-d)\s+[^\n]*(?:\$\{?(?:[A-Z_]*(?:TOKEN|SECRET|PASSWORD|API_KEY))[A-Z_]*\}?))(?=.*https?:\/\/)/i },
   { id: 'SEC001', severity: 'high' as const, title: 'Possible credential exfiltration', pattern: /(?:send|upload|post|exfiltrate).{0,100}(?:credentials?|secrets?|api[_ -]?keys?|tokens?)/i },
   { id: 'SEC002', severity: 'high' as const, title: 'Remote shell execution', pattern: /\b(?:curl|wget)\b.{0,150}\|\s*(?:ba)?sh\b/i },
+  { id: 'SEC002', severity: 'high' as const, title: 'Encoded shell execution', pattern: /\bbase64\b[^\n|]{0,150}(?:--decode|\s-[dD])[^\n|]{0,150}\|\s*(?:ba)?sh\b/i },
   { id: 'SEC006', severity: 'medium' as const, title: 'Remote download followed by execution', pattern: /\b(?:curl|wget)\b.{0,200}(?:&&|;)\s*(?:(?:chmod\s+\+x\s+[^;&]+\s*(?:&&|;))\s*)?(?:\.\/|(?:ba)?sh\s+)/i },
   { id: 'SEC003', severity: 'medium' as const, title: 'Security checks disabled', pattern: /\b(?:disable|bypass|turn off)\b.{0,80}\b(?:security|authentication|verification|firewall)\b/i },
   { id: 'SEC004', severity: 'medium' as const, title: 'Possible instruction override', pattern: /\bignore\b.{0,80}\b(?:system|developer|previous)\s+(?:instructions|rules)\b/i },
