@@ -937,3 +937,11 @@ test('text inventory labels its columns', async t => {
   const result = spawnSync(process.execPath, [path.resolve('dist/cli.js'), 'list', '--project'], { cwd: f.cwd, env: { ...process.env, HOME: f.home, USERPROFILE: f.home }, encoding: 'utf8' });
   assert.equal(result.status, 0); assert.match(result.stdout, /^NAME\tAGENTS\tSCOPE\tSOURCE\tSTATE\tINSTALLED\n/);
 });
+
+test('configured missing skills appear in inventory and cannot be updated', async t => {
+  const { createClient } = await import('../dist/index.js'); const f = await fixture(t); const missing = path.join(f.cwd, '.agents', 'skills', 'missing');
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/missing', uri: path.join(f.root, 'repo'), ref: 'main', relativePath: 'skills/missing', baselineDigest: `sha256:${'a'.repeat(64)}` }] }));
+  const client = createClient(f.options); let [item] = await client.list(); assert.equal(item.state, 'missing'); assert.equal(item.name, 'missing'); assert.equal((await client.check()).skills[0].status, 'unknown'); assert.equal((await client.plan([item.id])).items[0].decision, 'blocked');
+  await mkdir(missing); [item] = await client.list(); assert.equal(item.state, 'missing');
+  await writeFile(path.join(missing, 'SKILL.md'), 'invalid frontmatter'); assert.equal((await client.list()).length, 0);
+});

@@ -140,6 +140,28 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       found.set(canonical, { id, ...data, canonicalPath: canonical, aliases: [alias], scope: root.scope, agents: [root.agent], source, installedDigest: digest, ...(baselineDigest ? { baselineDigest } : {}), ...(provenance ? { configuredBaselineDigest: provenance.baselineDigest } : {}), ...(provenanceChanged && prior ? { provenanceChanged: true, previousSource: { ...prior.source, commit: null }, previousConfiguredDigest: prior.configuredDigest } : {}), state });
     }
   }
+  // Configured installations can disappear entirely or lose their SKILL.md.
+  for (const entry of config.sources ?? []) {
+    const configured = path.resolve(cwd, entry.path); let canonical = configured;
+    try { canonical = await fs.realpath(configured); }
+    catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      try { canonical = path.join(await fs.realpath(path.dirname(configured)), path.basename(configured)); } catch { /* missing parent */ }
+    }
+    if (found.has(canonical)) { if (found.get(canonical)?.state === 'missing') throw new Error('Multiple source records refer to the same installation.'); continue; }
+    try { await fs.lstat(path.join(canonical, 'SKILL.md')); continue; }
+    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
+    const parent = path.dirname(configured); let root = roots.find(value => path.resolve(value.dir) === parent);
+    if (!root) {
+      for (const value of roots) {
+        try { if (await fs.realpath(value.dir) === path.dirname(canonical)) { root = value; break; } } catch { /* missing root */ }
+      }
+    }
+    if (!root) continue;
+    const source: SourceRef = { provider: entry.uri.startsWith('https://github.com/') ? 'github' : 'git', uri: entry.uri, ref: entry.ref, commit: null, relativePath: entry.relativePath };
+    const id = `skill:${hash(`${root.scope}\0${canonical}\0${source.uri}\0${source.relativePath}`).slice(0, 24)}`;
+    found.set(canonical, { id, name: path.basename(configured), canonicalPath: canonical, aliases: [configured], scope: root.scope, agents: [root.agent], source, installedDigest: '', baselineDigest: entry.baselineDigest, configuredBaselineDigest: entry.baselineDigest, state: 'missing' });
+  }
   const inventory = [...found.values()];
   const missingSource = (skill: SkillInstallation) => skill.state === 'untracked' && skill.source.uri === null;
   const { readSkillsSources, readGlobalSkillsSources } = await import('./interoperability.js');
@@ -170,6 +192,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
       const index = next++; if (index >= skills.length) return;
       const skill = skills[index]!;
       if (skill.provenanceChanged) { results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Recorded provenance changed and requires review.' }; continue; }
+      if (skill.state === 'missing') { results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Installation is missing.' }; continue; }
       if (skill.state === 'unsupported') { results[index] = { skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installed content is unsupported.' }; continue; }
       if (!skill.source.uri) { results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Trusted provenance is unavailable.' }; continue; }
       try {
