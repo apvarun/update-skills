@@ -994,3 +994,16 @@ test('backend retains edits made at the installation swap boundary', async t => 
   assert.equal(injected, true); assert.equal(result.status, 'rolled_back'); assert.equal(await digestSkill(installed), baselineDigest);
   const retained = result.error.match(/Original content retained at (.+)\.$/)[1]; assert.equal(await readFile(path.join(retained, 'concurrent.txt'), 'utf8'), 'preserve me');
 });
+
+test('recovery preserves an edit made at the swap boundary', async t => {
+  const { createClient, recover } = await import('../dist/index.js'); const { promises: filesystem } = await import('node:fs'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one', 'original'); const canonical = await realpath(installed); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir: path.join(f.root, 'state') }; const client = createClient(options); const review = await client.plan(['one']); assert.equal((await client.apply(review))[0].status, 'updated');
+  const rename = filesystem.rename; let injected = false;
+  filesystem.rename = async (from, to) => { if (!injected && from === canonical && String(to).includes('.update-skills-recovery-')) { injected = true; await writeFile(path.join(canonical, 'concurrent.txt'), 'preserve me'); } return rename.call(filesystem, from, to); };
+  try { await assert.rejects(recover(review.planId, review.items[0].skillId, options), /current content was restored and retained/); } finally { filesystem.rename = rename; }
+  assert.equal(injected, true); assert.equal(await readFile(path.join(canonical, 'concurrent.txt'), 'utf8'), 'preserve me'); assert.match(await readFile(path.join(canonical, 'SKILL.md'), 'utf8'), /candidate/);
+});

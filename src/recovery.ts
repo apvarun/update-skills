@@ -2,14 +2,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { globalSkillsLockPath } from './interoperability.js';
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { list, digestSkill, type ListOptions } from './index.js';
 import { acquireWriteLocks } from './locks.js';
 import { metadataDigest, readMetadata, replaceMetadata } from './metadata.js';
 import { appendOperation, defaultStateDir, readOperations, readSnapshotBaseline, restoreBaseline } from './state.js';
 
-export interface RecoveryResult { operationId: string; skillId: string; status: 'recovered' | 'already_restored'; digest: string }
+export interface RecoveryResult { operationId: string; skillId: string; status: 'recovered' | 'already_restored'; digest: string; retainedPath: string }
 /** Restore a verified retained backup only when the current content is unchanged. */
 export async function recover(operationId: string, skillId: string, options: ListOptions = {}): Promise<RecoveryResult> {
   z.uuid().parse(operationId); z.string().regex(/^skill:[a-f0-9]{24}$/).parse(skillId);
@@ -46,13 +45,17 @@ export async function recover(operationId: string, skillId: string, options: Lis
       if (digest !== entry.beforeDigest && digest !== entry.afterDigest) throw new Error('Metadata has changed since the update; recovery would overwrite local edits.');
       metadataCurrent.push({ content: value, digest });
     }
-    const currentBackup = `${expectedBackup}.recovery-${randomUUID()}`;
-    await fs.cp(installation.canonicalPath, currentBackup, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
-    if (await digestSkill(currentBackup) !== current || await digestSkill(installation.canonicalPath) !== current) throw new Error('Installation changed during recovery backup.');
-    let metadataRestored = 0;
+    const holder = await fs.mkdtemp(path.join(path.dirname(installation.canonicalPath), '.update-skills-recovery-'));
+    const currentBackup = path.join(holder, 'installation'); let moved = false; let retainedDigest: string | undefined; let metadataRestored = 0;
+    const copyToNewPath = async (source: string) => {
+      await fs.mkdir(installation.canonicalPath, { mode: (await fs.stat(source)).mode & 0o777 });
+      for (const entry of await fs.readdir(source)) await fs.cp(path.join(source, entry), path.join(installation.canonicalPath, entry), { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
+    };
     try {
-      await fs.rm(installation.canonicalPath, { recursive: true, force: true });
-      await fs.cp(expectedBackup, installation.canonicalPath, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
+      await fs.rename(installation.canonicalPath, currentBackup); moved = true;
+      retainedDigest = await digestSkill(currentBackup);
+      if (retainedDigest !== current) throw new Error('Installation changed during recovery.');
+      await copyToNewPath(expectedBackup);
       if (await digestSkill(installation.canonicalPath) !== start.beforeDigest) throw new Error('Restored digest does not match backup.');
       for (const [index, entry] of metadata.entries()) {
         const saved = await readMetadata(entry.backupPath);
@@ -69,16 +72,19 @@ export async function recover(operationId: string, skillId: string, options: Lis
         try { await replaceMetadata(entry.path, entry.beforeDigest, original.content, entry.mode); }
         catch { rollbackFailed = true; }
       }
-      try {
-        await fs.rm(installation.canonicalPath, { recursive: true, force: true });
-        await fs.cp(currentBackup, installation.canonicalPath, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
-        if (await digestSkill(installation.canonicalPath) !== current) throw new Error('Recovery rollback mismatch');
-      } catch { rollbackFailed = true; }
-      if (rollbackFailed) throw new Error(`Recovery and recovery rollback failed; retained backup: ${currentBackup}`);
-      throw new Error('Recovery failed; the original current content was restored.');
+      if (moved) {
+        try {
+          try { await fs.rename(installation.canonicalPath, path.join(holder, 'failed-installation')); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+          await copyToNewPath(currentBackup);
+          if (retainedDigest && await digestSkill(installation.canonicalPath) !== retainedDigest) throw new Error('Recovery rollback mismatch');
+        } catch { rollbackFailed = true; }
+      } else await fs.rmdir(holder).catch(() => {});
+      if (rollbackFailed) throw new Error(`Recovery and recovery rollback failed; retained content: ${holder}`);
+      throw new Error(moved ? `Recovery failed; current content was restored and retained at ${currentBackup}.` : 'Recovery failed before the installation was moved.');
     }
-    try { await appendOperation(root, { ...start, timestamp: new Date().toISOString(), phase: 'recovered' }); }
+    try { await appendOperation(root, { ...start, timestamp: new Date().toISOString(), phase: 'recovered', retainedPath: currentBackup }); }
     catch { throw new Error('Content was recovered, but recording the recovery outcome failed.'); }
-    return { operationId, skillId, status: current === start.beforeDigest && metadataCurrent.every((value, index) => value.digest === metadata[index]!.beforeDigest) ? 'already_restored' : 'recovered', digest: start.beforeDigest };
+    return { operationId, skillId, status: current === start.beforeDigest && metadataCurrent.every((value, index) => value.digest === metadata[index]!.beforeDigest) ? 'already_restored' : 'recovered', digest: start.beforeDigest, retainedPath: currentBackup };
   } finally { await release(); }
 }
