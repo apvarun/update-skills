@@ -857,3 +857,19 @@ test('audit reports encoded shell execution with evidence', async t => {
   const report = await audit(f.options); const finding = report.findings.find(item => item.evidence?.ruleId === 'SEC002');
   assert.equal(finding.title, 'Encoded shell execution'); assert.equal(finding.evidence.file, 'SKILL.md'); assert.equal(finding.evidence.line, 5); assert.equal(finding.kind, 'static_rule');
 });
+
+test('inspection commands preserve installed content and skills lockfile', async t => {
+  const f = await fixture(t); const source = path.join(f.root, 'source'); await mkdir(source); await writeFile(path.join(source, 'SKILL.md'), skill('one', 'original'));
+  const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_STATE_HOME: path.join(f.root, 'state'), XDG_CONFIG_HOME: path.join(f.root, 'config'), XDG_CACHE_HOME: path.join(f.root, 'cache'), DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
+  const install = spawnSync(process.execPath, [path.resolve('node_modules/skills/bin/cli.mjs'), 'add', source, '--agent', 'claude-code', '--skill', 'one', '--copy', '--yes'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(install.status, 0, install.stderr);
+  const repo = path.join(f.root, 'repo'); await mkdir(repo); const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'changed')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = path.join(f.cwd, '.claude', 'skills', 'one'); const baselineDigest = await digestSkill(installed); const lock = path.join(f.cwd, 'skills-lock.json'); const lockBefore = await readFile(lock);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.claude/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const cli = path.resolve('dist/cli.js');
+  for (const args of [['list'], ['check'], ['audit'], ['audit', '--changed'], ['diff', 'one'], ['dedupe'], ['doctor']]) {
+    const result = spawnSync(process.execPath, [cli, ...args, '--project', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr} ${result.stdout}`);
+    assert.equal(await digestSkill(installed), baselineDigest, args.join(' ')); assert.deepEqual(await readFile(lock), lockBefore, args.join(' '));
+  }
+});
