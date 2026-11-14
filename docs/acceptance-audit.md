@@ -5,7 +5,7 @@ Evidence below refers to named tests in `test/core.test.mjs`. A passing test cov
 | Criterion | Evidence | Status |
 | --- | --- | --- |
 | AC01: two of five | SDK applies only two selected candidates and records both baselines | Covered by SDK fixture; interactive selection is tested separately |
-| AC02: read-only commands | inspection commands preserve installed content and skills lockfile | Covered for project fixture; global lockfile not included in this particular check |
+| AC02: read-only commands | inspection commands preserve installed content and skills lockfile | Covered for project and global fixtures |
 | AC03: modified skill blocked | plans freeze reviewed commits and block locally modified skills | Covered |
 | AC04: shared symlink grouped | discovery groups aliases and preserves distinct identical names | Covered; Windows symlink test may skip without privileges |
 | AC05: unchanged subtree | local Git checks skill subtree rather than repository commits | Covered |

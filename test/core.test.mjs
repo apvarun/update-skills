@@ -872,6 +872,13 @@ test('inspection commands preserve installed content and skills lockfile', async
     const result = spawnSync(process.execPath, [cli, ...args, '--project', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr} ${result.stdout}`);
     assert.equal(await digestSkill(installed), baselineDigest, args.join(' ')); assert.deepEqual(await readFile(lock), lockBefore, args.join(' '));
   }
+  const globalInstall = spawnSync(process.execPath, [path.resolve('node_modules/skills/bin/cli.mjs'), 'add', source, '--global', '--agent', 'claude-code', '--skill', 'one', '--copy', '--yes'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(globalInstall.status, 0, globalInstall.stderr);
+  const globalSkill = path.join(f.home, '.claude', 'skills', 'one'); const globalDigest = await digestSkill(globalSkill); const globalLock = path.join(env.XDG_STATE_HOME, 'skills', '.skill-lock.json'); const globalLockBefore = await readFile(globalLock);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: globalSkill, uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest: globalDigest }] }));
+  for (const args of [['list'], ['check'], ['audit'], ['audit', '--changed'], ['diff', 'one'], ['dedupe'], ['doctor']]) {
+    const result = spawnSync(process.execPath, [cli, ...args, '--global', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr} ${result.stdout}`);
+    assert.equal(await digestSkill(globalSkill), globalDigest, args.join(' ')); assert.deepEqual(await readFile(globalLock), globalLockBefore, args.join(' '));
+  }
 });
 
 test('configured source paths resolve through parent aliases for update and recovery', async t => {
