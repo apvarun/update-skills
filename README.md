@@ -6,6 +6,7 @@ An early CLI and TypeScript library for reviewing and selectively updating insta
 npm ci
 npm test
 npm run build
+npm run benchmark
 node dist/cli.js list --project
 node dist/cli.js audit --project --json
 node dist/cli.js dedupe --project

@@ -24,7 +24,8 @@
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.mjs",
     "schema:generate": "npm run build && node scripts/generate-schema.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "benchmark": "npm run build && node scripts/benchmark.mjs"
   },
   "dependencies": {
     "commander": "14.0.2",
