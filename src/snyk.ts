@@ -112,12 +112,16 @@ export async function scanSnykCandidate(skill: SkillInstallation, candidate: imp
 
 export async function auditSnyk(skills: SkillInstallation[], options: { changed: boolean; offline: boolean; timeoutMs?: number; cacheDir?: string }): Promise<import('./index.js').AuditReport> {
   if (options.offline) return { findings: [], errors: ['Snyk analysis is unavailable in offline mode.'], scannerStatus: 'unknown', scannerFailure: 'offline' };
+  const blocked = options.changed ? skills.filter(skill => skill.provenanceChanged) : [];
+  const eligible = options.changed ? skills.filter(skill => !skill.provenanceChanged) : skills;
+  const provenanceErrors = blocked.map(skill => `Cannot resolve ${skill.id}: provenance changed.`);
+  if (blocked.length && !eligible.length) return { findings: [], errors: provenanceErrors, scannerStatus: 'unknown', scannerFailure: 'failed' };
   let scanner: Awaited<ReturnType<typeof probeSnykScanner>>;
   try { scanner = await probeSnykScanner(); }
   catch (error) { return { findings: [], errors: [error instanceof ScannerUnsupportedError ? error.message : 'Snyk scanner version could not be verified.'], scannerStatus: 'unknown', scannerFailure: 'unsupported' }; }
   if (!process.env.SNYK_TOKEN) return { findings: [], errors: ['SNYK_TOKEN is required for the opt-in scanner.'], scannerStatus: 'unknown', scannerFailure: 'failed' };
-  const findings: SecurityFinding[] = []; const errors: string[] = [];
-  for (const skill of skills) {
+  const findings: SecurityFinding[] = []; const errors: string[] = [...provenanceErrors];
+  for (const skill of eligible) {
     try {
       if (skill.state === 'unsupported') throw new Error('Unsupported content.');
       const current = await installedFiles(skill);

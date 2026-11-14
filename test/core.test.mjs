@@ -898,3 +898,9 @@ test('update rolls back when configured baseline changes during application', as
   const [result] = await applyPlanWithBackend(review, backend, options); assert.equal(result.status, 'rolled_back'); assert.equal(await digestSkill(installed), before);
   assert.equal(JSON.parse(await readFile(configFile, 'utf8')).sources[0].baselineDigest, `sha256:${'a'.repeat(64)}`);
 });
+
+test('Snyk changed audit refuses altered provenance before invoking scanner', async t => {
+  const { auditSnyk } = await import('../dist/snyk.js'); const f = await fixture(t); await add(f, 'one', 'one');
+  const [skill] = await list(f.options); const result = await auditSnyk([{ ...skill, provenanceChanged: true }], { changed: true, offline: false });
+  assert.equal(result.scannerStatus, 'unknown'); assert.equal(result.scannerFailure, 'failed'); assert.match(result.errors[0], /provenance changed/);
+});
