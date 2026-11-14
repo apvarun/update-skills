@@ -65,7 +65,7 @@ export async function recover(operationId: string, skillId: string, options: Lis
       }
       await restoreBaseline(root, skillId, `${expectedBackup}.baselines.json`, installation.canonicalPath);
     } catch {
-      let rollbackFailed = false;
+      let rollbackFailed = false; let failedPath: string | undefined;
       for (let index = metadataRestored - 1; index >= 0; index--) {
         const entry = metadata[index]!; const original = metadataCurrent[index]!;
         if (original.digest === entry.beforeDigest) continue;
@@ -74,14 +74,14 @@ export async function recover(operationId: string, skillId: string, options: Lis
       }
       if (moved) {
         try {
-          try { await fs.rename(installation.canonicalPath, path.join(holder, 'failed-installation')); }
+          try { const destination = path.join(holder, 'failed-installation'); await fs.rename(installation.canonicalPath, destination); failedPath = destination; }
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
           await copyToNewPath(currentBackup);
           if (retainedDigest && await digestSkill(installation.canonicalPath) !== retainedDigest) throw new Error('Recovery rollback mismatch');
         } catch { rollbackFailed = true; }
       } else await fs.rmdir(holder).catch(() => {});
       if (rollbackFailed) throw new Error(`Recovery and recovery rollback failed; retained content: ${holder}`);
-      throw new Error(moved ? `Recovery failed; current content was restored and retained at ${currentBackup}.` : 'Recovery failed before the installation was moved.');
+      throw new Error(moved ? `Recovery failed; current content was restored and retained at ${currentBackup}.${failedPath ? ` Interrupted recovery content retained at ${failedPath}.` : ''}` : 'Recovery failed before the installation was moved.');
     }
     try { await appendOperation(root, { ...start, timestamp: new Date().toISOString(), phase: 'recovered', retainedPath: currentBackup }); }
     catch { throw new Error('Content was recovered, but recording the recovery outcome failed.'); }
