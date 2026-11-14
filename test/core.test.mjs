@@ -8,7 +8,7 @@ import { list, check, audit, dedupe, digestSkill, SkillInstallationSchema, Check
 
 const skill = (name, body = '') => `---\nname: ${name}\ndescription: Test skill\n---\n${body}\n`;
 async function fixture(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'update skills-'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'update skills-技能-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, 'home'); const cwd = path.join(root, 'project');
   await mkdir(home); await mkdir(path.join(cwd, '.agents', 'skills'), { recursive: true });
