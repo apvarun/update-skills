@@ -817,3 +817,29 @@ test('dedupe diagnoses invalid frontmatter without treating it as a skill', asyn
   assert.deepEqual(result.invalidMetadata.map(item => item.reason).sort(), ['invalid_frontmatter', 'missing_frontmatter']); assert.equal((await list(f.options)).length, 0);
   assert.equal(await readFile(path.join(missing, 'SKILL.md'), 'utf8'), 'No frontmatter\n');
 });
+
+test('private source authentication failures and timeouts remain unknown', async t => {
+  const { createServer } = await import('node:http'); const f = await fixture(t); let mode = 'auth'; let requests = 0; let authorization;
+  const server = createServer((req, res) => {
+    requests++; authorization = req.headers.authorization;
+    if (mode === 'auth') { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="private"' }); res.end(); }
+    else setTimeout(() => { if (!res.destroyed) { res.writeHead(503); res.end(); } }, 600);
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const installed = await add(f, 'one', 'one'); const before = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, network: { timeoutMs: 200 }, sources: [{ path: '.agents/skills/one', uri: `http://127.0.0.1:${server.address().port}/private/repo.git`, ref: 'main', relativePath: 'skills/one', baselineDigest: before }] }));
+  const auth = await check(f.options); assert.equal(auth.skills[0].status, 'unknown'); assert.equal(auth.skills[0].updateAvailable, null); assert.ok(requests); assert.equal(authorization, undefined);
+  mode = 'timeout'; const start = Date.now(); const timeout = await check(f.options); assert.equal(timeout.skills[0].status, 'unknown'); assert.ok(Date.now() - start < 5000); assert.equal(await digestSkill(installed), before);
+});
+
+test('identically named skills from different sources retain distinct identities', async t => {
+  const { selectSkill } = await import('../dist/index.js'); const f = await fixture(t);
+  const first = await add(f, 'first', 'shared'); const second = await add(f, 'second', 'shared');
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [
+    { path: '.agents/skills/first', uri: 'https://example.test/one.git', ref: 'main', relativePath: 'skill', baselineDigest: await digestSkill(first) },
+    { path: '.agents/skills/second', uri: 'https://example.test/two.git', ref: 'main', relativePath: 'skill', baselineDigest: await digestSkill(second) }
+  ] }));
+  const skills = await list(f.options); assert.equal(skills.length, 2); assert.notEqual(skills[0].id, skills[1].id); assert.notEqual(skills[0].source.uri, skills[1].source.uri);
+  assert.throws(() => selectSkill(skills, 'shared'), /Ambiguous/); assert.equal(selectSkill(skills, skills[0].id).canonicalPath, skills[0].canonicalPath);
+});
