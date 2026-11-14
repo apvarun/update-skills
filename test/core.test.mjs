@@ -945,3 +945,12 @@ test('configured missing skills appear in inventory and cannot be updated', asyn
   await mkdir(missing); [item] = await client.list(); assert.equal(item.state, 'missing');
   await writeFile(path.join(missing, 'SKILL.md'), 'invalid frontmatter'); assert.equal((await client.list()).length, 0);
 });
+
+test('interactive review displays unknown when a configured scanner fails', async t => {
+  const { PassThrough, Writable } = await import('node:stream'); const { runReview } = await import('../dist/tui.js'); const f = await fixture(t); await add(f, 'one', 'one'); const [skill] = await list(f.options);
+  const input = new PassThrough(); input.isRaw = false; input.setRawMode = value => { input.isRaw = value; }; let text = '';
+  const output = new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); callback(); } }); output.rows = 24;
+  const row = { skill, candidate: { skillId: skill.id, status: 'update_available', updateAvailable: true }, decision: 'blocked', reasons: ['Configured Snyk scanner did not complete; security status is unknown.'], findings: [{ severity: 'low' }] };
+  const running = runReview([row], async () => '', { input, output }); input.emit('keypress', 'q', { name: 'q' }); await running;
+  assert.match(text, /update_available\s+unknown\s+/);
+});

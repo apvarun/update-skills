@@ -37,7 +37,8 @@ export async function runReview(rows: ReviewRow[], showDiff: (row: ReviewRow) =>
     const lines = ['update-skills — Update Review', `${rows.length} skills · ${rows.filter(row => row.candidate?.status === 'update_available').length} updates · ${rows.filter(row => row.decision === 'blocked').length} blocked`, '', '    SELECT  SKILL                     CHANGE             SECURITY  STATE'];
     rows.slice(start, start + height).forEach((row, offset) => {
       const finding = [...row.findings].sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity))[0];
-      const security = finding?.severity ?? (row.decision !== 'selected' ? 'unknown' : 'none');
+      const securityUnknown = row.reasons.some(reason => /security status is unknown|security scan failed/i.test(reason));
+      const security = securityUnknown ? 'unknown' : finding?.severity ?? (row.decision !== 'selected' ? 'unknown' : 'none');
       const check = row.decision !== 'selected' ? '[-]' : selection.selected.has(row.skill.id) ? '[x]' : '[ ]';
       lines.push(`${start + offset === selection.cursor ? ' >' : '  '}  ${check}     ${safe(row.skill.name).slice(0, 24).padEnd(24)}  ${`${row.candidate?.status ?? 'unknown'}${row.fromCache ? '*' : ''}`.padEnd(17)}  ${security.padEnd(8)}  ${row.skill.state}`);
     });
@@ -62,7 +63,7 @@ export async function runReview(rows: ReviewRow[], showDiff: (row: ReviewRow) =>
         else if (name === 'return' || name === 'enter') { if (selection.selected.size) { finish([...selection.selected]); return; } message = 'Select at least one eligible update.'; }
         else if (name === 's') {
           const row = rows[selection.cursor];
-          detail = row ? `${row.skill.name} — security\n${row.findings.length ? JSON.stringify(row.findings, null, 2) : row.decision !== 'selected' ? 'Security status unknown.' : 'No matching built-in findings.'}${row.reasons.length ? `\n\n${row.reasons.join('\n')}` : ''}` : 'No skill selected.';
+          detail = row ? `${row.skill.name} — security\n${row.findings.length ? JSON.stringify(row.findings, null, 2) : row.decision !== 'selected' ? 'Security status unknown.' : 'No findings from enabled scanners.'}${row.reasons.length ? `\n\n${row.reasons.join('\n')}` : ''}` : 'No skill selected.';
         } else if (name === 'd') {
           const row = rows[selection.cursor];
           if (row) { busy = true; message = 'Loading diff…'; draw(); void showDiff(row).then(result => { detail = result; }, error => { detail = `Diff unavailable: ${error instanceof Error ? error.message : 'unknown error'}`; }).finally(() => { busy = false; draw(); }); return; }
