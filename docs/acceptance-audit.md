@@ -16,7 +16,7 @@ Evidence below refers to named tests in `test/core.test.mjs`. A passing test cov
 | AC10: mismatch and recovery | transaction revalidates plans and recovers after a digest mismatch | Covered |
 | AC11: dedupe does not delete | unknown check, evidence-backed audit and reporting-only dedupe | Covered |
 | AC12: non-TTY requires selection | CLI refuses noninteractive update and emits JSON envelope | Covered |
-| AC13: JSON and exit codes | JSON reports validate against the published schema and show unknown source errors; check threshold returns findings exit code and invalid arguments emit JSON | Partial: these tests cover schema and codes 0–3, not every command and exit code 4–6 |
+| AC13: JSON and exit codes | JSON reports validate against the published schema and show unknown source errors; check threshold returns findings exit code and invalid arguments emit JSON; CLI emits schema-valid reports for recovery failure, policy block, and unsupported scanner | Covered for representative cases of codes 0–6; not every command and failure mode |
 | AC14: audit does not execute skill scripts | changed audit identifies introduced behavior without executing candidate scripts; optional real pinned Snyk scanner fixture | Covered for built-in audit; real scanner test is opt-in |
 | AC15: identical names distinguishable | identically named skills from different sources retain distinct identities | Covered |
 | AC16: concurrent writers serialized | different state roots cannot update the same installation concurrently | Covered |

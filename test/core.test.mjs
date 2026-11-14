@@ -904,3 +904,14 @@ test('Snyk changed audit refuses altered provenance before invoking scanner', as
   const [skill] = await list(f.options); const result = await auditSnyk([{ ...skill, provenanceChanged: true }], { changed: true, offline: false });
   assert.equal(result.scannerStatus, 'unknown'); assert.equal(result.scannerFailure, 'failed'); assert.match(result.errors[0], /provenance changed/);
 });
+
+test('CLI emits schema-valid reports for recovery failure, policy block, and unsupported scanner', async t => {
+  const Ajv2020 = (await import('ajv/dist/2020.js')).default; const addFormats = (await import('ajv-formats')).default; const { randomUUID } = await import('node:crypto');
+  const ajv = new Ajv2020({ strict: false }); addFormats(ajv); const validate = ajv.compile(JSON.parse(await readFile(path.resolve('schemas/report-v1.schema.json'), 'utf8')));
+  const f = await fixture(t); const installed = await add(f, 'one', 'one'); const before = await digestSkill(installed);
+  const cli = path.resolve('dist/cli.js'); const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_STATE_HOME: path.join(f.root, 'state'), XDG_CONFIG_HOME: path.join(f.root, 'config'), UPDATE_SKILLS_SNYK_AGENT_SCAN: path.join(f.root, 'absent-scanner') };
+  for (const [expected, args] of [[4, ['recover', randomUUID(), `skill:${'0'.repeat(24)}`]], [5, ['update', '--only', 'one']], [6, ['audit', '--scanner', 'snyk']]]) {
+    const result = spawnSync(process.execPath, [cli, ...args, '--project', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(result.status, expected, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout); assert.equal(validate(report), true, JSON.stringify(validate.errors)); assert.ok(report.errors.length); assert.equal(await digestSkill(installed), before);
+  }
+});
