@@ -843,3 +843,11 @@ test('identically named skills from different sources retain distinct identities
   const skills = await list(f.options); assert.equal(skills.length, 2); assert.notEqual(skills[0].id, skills[1].id); assert.notEqual(skills[0].source.uri, skills[1].source.uri);
   assert.throws(() => selectSkill(skills, 'shared'), /Ambiguous/); assert.equal(selectSkill(skills, skills[0].id).canonicalPath, skills[0].canonicalPath);
 });
+
+test('configuration rejects attempts to disable mandatory update safeguards', async t => {
+  const { loadConfig } = await import('../dist/config.js'); const f = await fixture(t);
+  for (const [section, option] of [['updates', 'protectModified'], ['updates', 'requireCandidateVerification'], ['updates', 'backupBeforeApply'], ['security', 'blockUnknownProvenance']]) {
+    await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, [section]: { [option]: false } }));
+    await assert.rejects(loadConfig({ cwd: f.cwd, home: f.home }), new RegExp(`${option} cannot be disabled`));
+  }
+});

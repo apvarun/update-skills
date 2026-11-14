@@ -13,8 +13,8 @@ const SourceSchema = z.object({
 export const ConfigSchema = z.object({
   schemaVersion: z.literal(1).default(1),
   discovery: z.object({ project: z.boolean().optional(), global: z.boolean().optional(), extraPaths: z.array(z.string()).optional() }).strict().optional(),
-  updates: z.object({ backend: z.literal('skills-cli').optional(), protectModified: z.boolean().optional(), requireCandidateVerification: z.boolean().optional(), backupBeforeApply: z.boolean().optional() }).strict().optional(),
-  security: z.object({ builtin: z.boolean().optional(), externalScanners: z.array(z.enum(['snyk'])).refine(values => new Set(values).size === values.length, 'Duplicate scanners are not allowed').optional(), blockNewHighConfidenceHigh: z.boolean().optional(), blockUnknownProvenance: z.boolean().optional() }).strict().optional(),
+  updates: z.object({ backend: z.literal('skills-cli').optional(), protectModified: z.literal(true, { error: "protectModified cannot be disabled" }).optional(), requireCandidateVerification: z.literal(true, { error: "requireCandidateVerification cannot be disabled" }).optional(), backupBeforeApply: z.literal(true, { error: "backupBeforeApply cannot be disabled" }).optional() }).strict().optional(),
+  security: z.object({ builtin: z.boolean().optional(), externalScanners: z.array(z.enum(['snyk'])).refine(values => new Set(values).size === values.length, 'Duplicate scanners are not allowed').optional(), blockNewHighConfidenceHigh: z.boolean().optional(), blockUnknownProvenance: z.literal(true, { error: "blockUnknownProvenance cannot be disabled" }).optional() }).strict().optional(),
   network: z.object({ offline: z.boolean().optional(), timeoutMs: z.number().int().min(100).max(300000).optional(), maxConcurrentFetches: z.number().int().min(1).max(16).optional() }).strict().optional(),
   dedupe: z.object({ enableSimilarity: z.boolean().optional(), similarityThreshold: z.number().min(0).max(1).optional() }).strict().optional(),
   sources: z.array(SourceSchema).optional()
