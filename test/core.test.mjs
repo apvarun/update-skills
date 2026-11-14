@@ -1021,3 +1021,30 @@ test('interrupted recovery retains files created during restoration', async t =>
   assert.equal(injected, true); assert.match(failure.message, /Interrupted recovery content retained/); const retained = failure.message.match(/Interrupted recovery content retained at (.+)\.$/)[1];
   assert.equal(await readFile(path.join(retained, 'concurrent.txt'), 'utf8'), 'preserve me'); assert.match(await readFile(path.join(canonical, 'SKILL.md'), 'utf8'), /candidate/);
 });
+
+test('metadata replacement preserves competing edits at both swap boundaries', async t => {
+  const { promises: filesystem } = await import('node:fs'); const { metadataDigest, replaceMetadata, MetadataReplaceError } = await import('../dist/metadata.js'); const f = await fixture(t); const file = path.join(f.cwd, 'skills-lock.json'); const original = Buffer.from('original');
+  await writeFile(file, original); const rename = filesystem.rename; let injected = false; let failure;
+  filesystem.rename = async (from, to) => { if (!injected && from === file && String(to).includes('.update-skills-metadata-')) { injected = true; await writeFile(file, 'competing edit'); } return rename.call(filesystem, from, to); };
+  try { await replaceMetadata(file, metadataDigest(original), Buffer.from('replacement'), 0o600); } catch (error) { failure = error; } finally { filesystem.rename = rename; }
+  assert.equal(injected, true); assert.ok(failure instanceof MetadataReplaceError); assert.equal(await readFile(file, 'utf8'), 'competing edit'); assert.equal(await readFile(failure.retainedPath, 'utf8'), 'competing edit');
+  await writeFile(file, original); const link = filesystem.link; injected = false; failure = undefined;
+  filesystem.link = async (from, to) => { if (!injected && to === file && path.basename(String(from)) === 'replacement') { injected = true; await writeFile(file, 'new competing file', { flag: 'wx' }); } return link.call(filesystem, from, to); };
+  try { await replaceMetadata(file, metadataDigest(original), Buffer.from('replacement'), 0o600); } catch (error) { failure = error; } finally { filesystem.link = link; }
+  assert.equal(injected, true); assert.ok(failure instanceof MetadataReplaceError); assert.equal(await readFile(file, 'utf8'), 'new competing file'); assert.equal(await readFile(failure.retainedPath, 'utf8'), 'original');
+});
+
+test('update reports retained lockfile when metadata changes during replacement', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js'); const { metadataDigest } = await import('../dist/metadata.js'); const { promises: filesystem } = await import('node:fs'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  const content = skill('one', 'candidate'); await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), content); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed); const metadata = path.join(f.cwd, 'skills-lock.json'); await writeFile(metadata, 'before');
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir: path.join(f.root, 'state') }; const review = await plan(['one'], options);
+  const backend = { id: 'fixture', async supports() { return { supported: true, metadataPaths: [metadata] }; }, async apply() {}, async prepare() { return { metadata: [{ path: metadata, beforeDigest: metadataDigest(Buffer.from('before')), after: Buffer.from('after') }], async apply() { await writeFile(path.join(installed, 'SKILL.md'), content); } }; } };
+  const rename = filesystem.rename; let injected = false;
+  filesystem.rename = async (from, to) => { if (!injected && from === metadata && String(to).includes('.update-skills-metadata-')) { injected = true; await writeFile(metadata, 'competing edit'); } return rename.call(filesystem, from, to); };
+  let result; try { [result] = await applyPlanWithBackend(review, backend, options); } finally { filesystem.rename = rename; }
+  assert.equal(injected, true); assert.equal(result.status, 'failed'); assert.equal(await readFile(metadata, 'utf8'), 'competing edit'); assert.equal(await readFile(result.retainedMetadataPaths[0], 'utf8'), 'competing edit'); assert.equal(await digestSkill(installed), baselineDigest);
+  const events = (await readFile(path.join(options.stateDir, 'operations.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse); assert.deepEqual(events.at(-1).retainedMetadataPaths, result.retainedMetadataPaths);
+});

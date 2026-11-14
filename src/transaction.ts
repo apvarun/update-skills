@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { list, digestSkill, type ListOptions, type SkillInstallation } from './index.js';
 import { acquireWriteLocks } from './locks.js';
-import { metadataDigest, readMetadata, replaceMetadata } from './metadata.js';
+import { metadataDigest, readMetadata, replaceMetadata, MetadataReplaceError } from './metadata.js';
 import { appendOperation, defaultStateDir, recordBaseline, type OperationEvent } from './state.js';
 import { plan, UpdatePlanSchema, type UpdatePlan, type UpdatePlanItem } from './plan.js';
 
@@ -13,6 +13,7 @@ export interface UpdateResult {
   beforeDigest: string;
   afterDigest?: string;
   retainedPath?: string;
+  retainedMetadataPaths?: string[];
   error?: string;
 }
 /** Implementations are trusted code and must limit writes to the given installation. */
@@ -74,8 +75,10 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
       let metadata: NonNullable<OperationEvent['metadata']> = [];
       let prepared: PreparedUpdate | undefined;
       let displacedPath: string | undefined;
+      const retainedMetadataPaths: string[] = [];
+      const replace = async (...args: Parameters<typeof replaceMetadata>) => { try { retainedMetadataPaths.push(await replaceMetadata(...args)); } catch (error) { if (error instanceof MetadataReplaceError) retainedMetadataPaths.push(error.retainedPath); throw error; } };
       let result: UpdateResult;
-      const event = (phase: OperationEvent['phase']): OperationEvent => ({ schemaVersion: 1, operationId: approved.planId, skillId: item.skillId, timestamp: new Date().toISOString(), phase, canonicalPath: skill.canonicalPath, backupPath: backup, beforeDigest, candidateDigest: item.candidateDigest, ...(metadata.length ? { metadata } : {}), ...(prepared?.retainedPath ? { retainedPath: prepared.retainedPath } : {}), ...(displacedPath ? { displacedPath } : {}) });
+      const event = (phase: OperationEvent['phase']): OperationEvent => ({ schemaVersion: 1, operationId: approved.planId, skillId: item.skillId, timestamp: new Date().toISOString(), phase, canonicalPath: skill.canonicalPath, backupPath: backup, beforeDigest, candidateDigest: item.candidateDigest, ...(metadata.length ? { metadata } : {}), ...(prepared?.retainedPath ? { retainedPath: prepared.retainedPath } : {}), ...(displacedPath ? { displacedPath } : {}), ...(retainedMetadataPaths.length ? { retainedMetadataPaths } : {}) });
       try {
         prepared = backend.prepare ? await backend.prepare(item, skill) : undefined;
         const changes = prepared?.metadata ?? [];
@@ -105,7 +108,7 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
         const afterDigest = await digestSkill(skill.canonicalPath);
         if (afterDigest !== item.candidateDigest) throw new Error('Installed content does not match the approved candidate.');
         for (const [index, entry] of metadata.entries()) {
-          await replaceMetadata(entry.path, entry.beforeDigest, prepared!.metadata[index]!.after, entry.mode);
+          await replace(entry.path, entry.beforeDigest, prepared!.metadata[index]!.after, entry.mode);
           metadataWritten++;
           if (metadataDigest((await readMetadata(entry.path)).content) !== entry.afterDigest) throw new Error('Applied metadata does not match the reviewed update.');
         }
@@ -123,7 +126,7 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
             try {
               const saved = await readMetadata(entry.backupPath);
               if (metadataDigest(saved.content) !== entry.beforeDigest) throw new Error('Metadata backup differs.');
-              await replaceMetadata(entry.path, entry.afterDigest, saved.content, entry.mode);
+              await replace(entry.path, entry.afterDigest, saved.content, entry.mode);
             } catch { recoveryFailed = true; }
           }
           for (const entry of metadata.slice(metadataWritten)) {
@@ -150,6 +153,7 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
         try { await appendOperation(root, event(result.status === 'updated' ? 'updated' : result.status === 'rolled_back' ? 'rolled_back' : 'failed')); }
         catch { result = { ...result, status: 'failed', error: result.status === 'updated' ? 'Content was updated, but recording the outcome failed. Inspect the retained backup and operation log.' : `${result.error ?? 'Update failed.'} Recording the outcome also failed.` }; }
       }
+      if (retainedMetadataPaths.length) result = { ...result, retainedMetadataPaths };
       results.push(result);
     }
     return results;
