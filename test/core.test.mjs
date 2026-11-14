@@ -873,3 +873,16 @@ test('inspection commands preserve installed content and skills lockfile', async
     assert.equal(await digestSkill(installed), baselineDigest, args.join(' ')); assert.deepEqual(await readFile(lock), lockBefore, args.join(' '));
   }
 });
+
+test('configured source paths resolve through parent aliases for update and recovery', async t => {
+  const { createClient, recover } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'updated')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one', 'original'); const baselineDigest = await digestSkill(installed); const alias = path.join(f.root, 'project-alias');
+  try { await symlink(f.cwd, alias, 'junction'); } catch (error) { if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('Symlink privileges unavailable'); throw error; }
+  const source = { path: path.join(alias, '.agents', 'skills', 'one'), uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }; const config = path.join(f.cwd, '.update-skills.json'); await writeFile(config, JSON.stringify({ schemaVersion: 1, sources: [source] }));
+  const options = { ...f.options, stateDir: path.join(f.root, 'state') }; const client = createClient(options); assert.equal((await client.list())[0].state, 'tracked');
+  const review = await client.plan(['one']); const [result] = await client.apply(review); assert.equal(result.status, 'updated', result.error);
+  assert.equal((await recover(review.planId, review.items[0].skillId, options)).status, 'recovered'); assert.equal(await digestSkill(installed), baselineDigest);
+  await writeFile(config, JSON.stringify({ schemaVersion: 1, sources: [source, { ...source, path: installed }] })); await assert.rejects(client.list(), /Multiple source records/);
+});

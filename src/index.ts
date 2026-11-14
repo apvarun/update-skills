@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
 import { parseDocument } from 'yaml';
-import { loadConfig } from './config.js';
+import { loadConfig, sourceForInstallation } from './config.js';
 import { defaultStateDir, physicalKey, readState, sameProvenance, sourceIdentity } from './state.js';
 import { defaultCacheDir } from './cache.js';
 
@@ -122,7 +122,7 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       if (existing) { if (!existing.aliases.includes(alias)) existing.aliases.push(alias); if (!existing.agents.includes(root.agent)) existing.agents.push(root.agent); continue; }
       let digest = ''; let state: SkillState = 'untracked';
       try { digest = await digestSkill(canonical); } catch { state = 'unsupported'; }
-      const provenance = config.sources?.find(source => path.resolve(cwd, source.path) === canonical || path.resolve(cwd, source.path) === alias);
+      const provenance = await sourceForInstallation(config, cwd, canonical);
       let source: SourceRef = { ...unknownSource };
       let baselineDigest: string | undefined;
       if (provenance) {

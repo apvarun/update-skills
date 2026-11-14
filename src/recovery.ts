@@ -34,8 +34,8 @@ export async function recover(operationId: string, skillId: string, options: Lis
     if (!backupInfo.isDirectory() || backupInfo.isSymbolicLink() || await digestSkill(expectedBackup) !== start.beforeDigest) throw new Error('Backup does not match the recorded digest.');
     const { loadConfig } = await import('./config.js');
     const config = await loadConfig({ cwd: options.cwd, home: options.home });
-    const source = config.sources?.find(value => value.uri === installation.source.uri && value.relativePath === installation.source.relativePath && value.ref === installation.source.ref && (path.resolve(options.cwd ?? process.cwd(), value.path) === installation.canonicalPath || installation.aliases.includes(path.resolve(options.cwd ?? process.cwd(), value.path))));
-    if (!source) throw new Error('Provenance configuration changed; recovery requires manual review.');
+    const source = await (await import('./config.js')).sourceForInstallation(config, options.cwd ?? process.cwd(), installation.canonicalPath);
+    if (!source || source.uri !== installation.source.uri || source.ref !== installation.source.ref || source.relativePath !== installation.source.relativePath) throw new Error('Provenance configuration changed; recovery requires manual review.');
     const previous = await readSnapshotBaseline(`${expectedBackup}.baselines.json`, skillId);
     if ((previous && previous.configuredDigest !== source.baselineDigest) || (previous?.installedDigest ?? source.baselineDigest) !== start.beforeDigest) throw new Error('Backup baseline does not match current provenance configuration.');
     const metadataCurrent: { content: Buffer; digest: string }[] = [];

@@ -64,3 +64,14 @@ export async function loadConfig(options: { cwd?: string; home?: string; env?: N
   if (options.overrides) config = merge(config, ConfigSchema.parse(options.overrides));
   return ConfigSchema.parse(config);
 }
+
+/** Match configured paths by physical installation, rejecting conflicting aliases. */
+export async function sourceForInstallation(config: Config, cwd: string, canonicalPath: string): Promise<SourceConfig | undefined> {
+  const matches: SourceConfig[] = [];
+  for (const source of config.sources ?? []) {
+    try { if (await fs.realpath(path.resolve(cwd, source.path)) === canonicalPath) matches.push(source); }
+    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
+  }
+  if (matches.length > 1) throw new Error('Multiple source records refer to the same installation.');
+  return matches[0];
+}
