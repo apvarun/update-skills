@@ -109,7 +109,7 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
         if (!skill.baselineDigest) throw new Error('Missing verified baseline');
         const config = await (await import('./config.js')).loadConfig({ cwd: discovery.cwd, home: discovery.home });
         const provenance = await (await import('./config.js')).sourceForInstallation(config, discovery.cwd ?? process.cwd(), skill.canonicalPath);
-        if (!provenance || provenance.uri !== skill.source.uri || provenance.ref !== skill.source.ref || provenance.relativePath !== skill.source.relativePath) throw new Error('Provenance configuration changed during update');
+        if (!provenance || provenance.uri !== skill.source.uri || provenance.ref !== skill.source.ref || provenance.relativePath !== skill.source.relativePath || provenance.baselineDigest !== skill.configuredBaselineDigest) throw new Error('Provenance configuration changed during update');
         await recordBaseline(root, skill.id, provenance.baselineDigest, afterDigest, skill.canonicalPath, skill.source);
         result = { skillId: item.skillId, status: 'updated', beforeDigest, afterDigest };
       } catch {

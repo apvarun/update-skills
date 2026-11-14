@@ -886,3 +886,15 @@ test('configured source paths resolve through parent aliases for update and reco
   assert.equal((await recover(review.planId, review.items[0].skillId, options)).status, 'recovered'); assert.equal(await digestSkill(installed), baselineDigest);
   await writeFile(config, JSON.stringify({ schemaVersion: 1, sources: [source, { ...source, path: installed }] })); await assert.rejects(client.list(), /Multiple source records/);
 });
+
+test('update rolls back when configured baseline changes during application', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  const candidate = skill('one', 'approved'); await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), candidate); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one', 'original'); const before = await digestSkill(installed); const configFile = path.join(f.cwd, '.update-skills.json');
+  const config = { schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest: before }] }; await writeFile(configFile, JSON.stringify(config));
+  const options = { ...f.options, stateDir: path.join(f.root, 'state') }; const review = await plan(['one'], options);
+  const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply() { await writeFile(path.join(installed, 'SKILL.md'), candidate); config.sources[0].baselineDigest = `sha256:${'a'.repeat(64)}`; await writeFile(configFile, JSON.stringify(config)); } };
+  const [result] = await applyPlanWithBackend(review, backend, options); assert.equal(result.status, 'rolled_back'); assert.equal(await digestSkill(installed), before);
+  assert.equal(JSON.parse(await readFile(configFile, 'utf8')).sources[0].baselineDigest, `sha256:${'a'.repeat(64)}`);
+});
