@@ -134,6 +134,7 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       const stored = baselineState.baselines[id];
       if (baselineDigest && stored?.configuredDigest === baselineDigest) baselineDigest = stored.installedDigest;
       if (baselineDigest && state !== 'unsupported') state = digest === baselineDigest ? 'tracked' : 'modified';
+      if (source.uri && /^[a-z][a-z0-9+.-]*:\/\//i.test(source.uri) && !/^(?:https?|ssh):\/\//i.test(source.uri)) state = 'unsupported';
       const prior = baselineState.provenance[physicalKey(canonical)];
       const provenanceChanged = !!prior && (!provenance || !sameProvenance({ source: prior.source, configuredDigest: prior.configuredDigest }, { source: sourceIdentity(source), configuredDigest: provenance.baselineDigest }));
       if (provenanceChanged && state !== 'unsupported') state = 'unknown';
@@ -193,7 +194,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
       const skill = skills[index]!;
       if (skill.provenanceChanged) { results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Recorded provenance changed and requires review.' }; continue; }
       if (skill.state === 'missing') { results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Installation is missing.' }; continue; }
-      if (skill.state === 'unsupported') { results[index] = { skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installed content is unsupported.' }; continue; }
+      if (skill.state === 'unsupported') { results[index] = { skillId: skill.id, status: 'unsupported', updateAvailable: null, reason: 'Installation content or source is unsupported.' }; continue; }
       if (!skill.source.uri) { results[index] = { skillId: skill.id, status: 'unknown', updateAvailable: null, reason: 'Trusted provenance is unavailable.' }; continue; }
       try {
         const candidate = await resolveCandidate(skill, { offline: offline ?? config.network?.offline, timeoutMs: config.network?.timeoutMs, cacheDir: discovery.cacheDir ?? defaultCacheDir(discovery.home) });
