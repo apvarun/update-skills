@@ -22,3 +22,22 @@ Evidence below refers to named tests in `test/core.test.mjs`. A passing test cov
 | AC16: concurrent writers serialized | different state roots cannot update the same installation concurrently | Covered |
 
 Release remains blocked on green cross-platform CI and closing the coverage gaps above. The package is not published. The README documents provenance, backend, and recovery limitations.
+
+## P0 feature review
+
+| Requirement | Evidence and limitation |
+| --- | --- |
+| Discovery and canonical identity | `src/index.ts` groups resolved paths and reports configured missing installations. Real Windows junction behavior remains unverified. |
+| Provenance and Git resolution | Explicit source records and the pinned backend's public inventory supply provenance; incomplete records remain untracked. Remote fetch is shallow and bounded but fetches repository objects rather than only a skill subtree. |
+| Content comparison | Deterministic manifests, immutable commits, and subtree comparison are exercised by the digest and local Git tests. |
+| Interactive selection | `src/tui.ts` and the five-candidate selection test cover selection; the real PTY fixture is POSIX-only. |
+| Change summaries and diffs | `src/diff.ts` and its test cover bounded diffs, binary files, and ambiguous names. |
+| Local modification protection | Plans and transactions check baseline and installed digests; modified skills are blocked. |
+| Security rules and policy | SEC001–SEC010 have implementations; heuristic matches are not confirmed advisories. Scanner failures remain unknown. |
+| Backend integration | `skills` is pinned to 1.8.1 and staged output is verified. Supported managed installations require matching source and topology; other cases fail closed. |
+| Backup, verification, recovery | Transaction and recovery tests cover backups, digest mismatch, metadata, and rollback. Recovery is best effort and refuses intervening changes. |
+| JSON and exit codes | The versioned schema and representative exit-code fixtures cover the contract; output redaction cannot guarantee detection of every secret. |
+| Exact duplicates | Digest groups and read-only behavior are covered by dedupe tests. |
+| Offline and dry run | Remote offline cache and dry-run tests cover their respective paths. Managed lockfile updates are blocked offline. |
+
+The optional Snyk adapter, similarity reporting, SARIF export, and recovery command are implemented and tested. Release automation, a public schema, beta publication, and green Linux/Windows CI remain unverified or incomplete; no release has been published.
