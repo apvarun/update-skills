@@ -7,6 +7,8 @@ import { digestSkill, list } from '../dist/index.js';
 const root = await mkdtemp(path.join(os.tmpdir(), 'update-skills-benchmark-'));
 try {
   const cwd = path.join(root, 'project'); const home = path.join(root, 'home'); await mkdir(home);
+  process.env.XDG_CONFIG_HOME = path.join(root, 'config');
+  delete process.env.UPDATE_SKILLS_OFFLINE; delete process.env.UPDATE_SKILLS_PROJECT; delete process.env.UPDATE_SKILLS_GLOBAL;
   const sources = [];
   for (let i = 0; i < 100; i++) {
     const name = `skill-${i}`; const dir = path.join(cwd, '.agents', 'skills', name); await mkdir(dir, { recursive: true });
