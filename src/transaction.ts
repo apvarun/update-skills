@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { list, digestSkill, type ListOptions, type SkillInstallation } from './index.js';
 import { acquireWriteLocks } from './locks.js';
 import { metadataDigest, readMetadata, replaceMetadata } from './metadata.js';
@@ -127,14 +128,21 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
             try { if (metadataDigest((await readMetadata(entry.path)).content) !== entry.beforeDigest) recoveryFailed = true; }
             catch { recoveryFailed = true; }
           }
+          // Keep the displaced directory: it may contain edits made while the backend ran.
+          const displaced = path.join(path.dirname(skill.canonicalPath), `.update-skills-recovery-${randomUUID()}`);
+          let displacedPath: string | undefined;
           try {
-            await fs.rm(skill.canonicalPath, { recursive: true, force: true });
+            await fs.mkdir(displaced, { mode: 0o700 });
+            const target = path.join(displaced, 'installation');
+            await fs.rename(skill.canonicalPath, target);
+            displacedPath = target;
             await fs.cp(backup, skill.canonicalPath, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
             if (await digestSkill(skill.canonicalPath) !== beforeDigest) throw new Error('Restored digest differs');
           } catch { recoveryFailed = true; }
+          const retained = displacedPath ? ` Displaced content retained at ${displacedPath}.` : '';
           result = recoveryFailed
-            ? { skillId: item.skillId, status: 'failed', beforeDigest, error: `Application failed and recovery was incomplete; backup retained at ${backup}` }
-            : { skillId: item.skillId, status: 'rolled_back', beforeDigest, error: 'Application or verification failed; backup restored.' };
+            ? { skillId: item.skillId, status: 'failed', beforeDigest, error: `Application failed and recovery was incomplete; backup retained at ${backup}.${retained}` }
+            : { skillId: item.skillId, status: 'rolled_back', beforeDigest, error: `Application or verification failed; backup restored.${retained}` };
         }
       }
       if (started) {

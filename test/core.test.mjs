@@ -965,3 +965,15 @@ test('unsupported source transports are reported as unsupported', async t => {
   await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: 'ftp://example.test/repo', ref: 'main', relativePath: 'one', baselineDigest: await digestSkill(dir) }] }));
   assert.equal((await list(f.options))[0].state, 'unsupported'); assert.equal((await check(f.options)).skills[0].status, 'unsupported');
 });
+
+test('rollback preserves files added during application', async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js'); const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' }); git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir: path.join(f.root, 'state') }; const review = await plan(['one'], options);
+  const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply() { await writeFile(path.join(installed, 'new-edit.txt'), 'concurrent edit'); } };
+  const [result] = await applyPlanWithBackend(review, backend, options); assert.equal(result.status, 'rolled_back'); assert.equal(await digestSkill(installed), baselineDigest);
+  const displaced = result.error.match(/Displaced content retained at (.+)\.$/)[1]; assert.equal(await readFile(path.join(displaced, 'new-edit.txt'), 'utf8'), 'concurrent edit'); assert.equal((await list(options)).length, 1);
+});
