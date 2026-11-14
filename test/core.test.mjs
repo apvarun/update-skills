@@ -809,3 +809,11 @@ test('dedupe reports actionable optimization tips without changing skills', asyn
   assert.deepEqual([await digestSkill(a), await digestSkill(b)], before);
   assert.doesNotMatch(JSON.stringify(report.tips), /explicitly approved/);
 });
+
+test('dedupe diagnoses invalid frontmatter without treating it as a skill', async t => {
+  const f = await fixture(t); const missing = await add(f, 'missing', 'missing'); const malformed = await add(f, 'malformed', 'malformed');
+  await writeFile(path.join(missing, 'SKILL.md'), 'No frontmatter\n'); await writeFile(path.join(malformed, 'SKILL.md'), '---\nname: [invalid\n---\n');
+  const result = await dedupe(f.options); DedupeReportSchema.parse(result);
+  assert.deepEqual(result.invalidMetadata.map(item => item.reason).sort(), ['invalid_frontmatter', 'missing_frontmatter']); assert.equal((await list(f.options)).length, 0);
+  assert.equal(await readFile(path.join(missing, 'SKILL.md'), 'utf8'), 'No frontmatter\n');
+});

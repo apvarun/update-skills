@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { manifest, type SkillInstallation } from './index.js';
+import os from 'node:os';
+import { manifest, parseSkillMetadata, type ListOptions, type SkillInstallation } from './index.js';
 
 export interface OptimizationTip {
   skillId: string;
@@ -42,4 +43,28 @@ export async function optimizationTips(skills: SkillInstallation[], groups: { sk
   for (const skillId of repeated) tips.push({ skillId, kind: 'repeated_boilerplate', message: 'A substantial paragraph also appears in another skill; review whether it can be maintained in one place.', paths: ['SKILL.md'] });
   tips.sort((a, b) => a.skillId.localeCompare(b.skillId, 'en') || a.kind.localeCompare(b.kind, 'en') || a.paths.join('\0').localeCompare(b.paths.join('\0'), 'en'));
   return { tips, errors };
+}
+
+/** Diagnose excluded SKILL.md files without adding invalid skills to the inventory. */
+export async function invalidMetadata(options: ListOptions, config: import('./config.js').Config): Promise<{ items: { path: string; reason: 'missing_frontmatter' | 'invalid_frontmatter' }[]; errors: string[] }> {
+  const cwd = path.resolve(options.cwd ?? process.cwd()); const home = path.resolve(options.home ?? os.homedir());
+  const project = options.project ?? (options.global ? false : config.discovery?.project ?? true);
+  const global = options.global ?? (options.project ? false : config.discovery?.global ?? true);
+  const roots: string[] = [];
+  for (const agent of ['agents', 'claude', 'codex', 'cursor']) { if (project) roots.push(path.join(cwd, `.${agent}`, 'skills')); if (global) roots.push(path.join(home, `.${agent}`, 'skills')); }
+  for (const extra of options.extraPaths ?? config.discovery?.extraPaths ?? []) roots.push(path.resolve(cwd, extra));
+  const items: { path: string; reason: 'missing_frontmatter' | 'invalid_frontmatter' }[] = []; const errors: string[] = []; const seen = new Set<string>();
+  for (const root of roots) {
+    let entries; try { entries = await fs.readdir(root, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') errors.push(`Could not inspect ${root}`); continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      try {
+        const canonical = await fs.realpath(path.join(root, entry.name)); if (seen.has(canonical)) continue; seen.add(canonical);
+        const file = path.join(canonical, 'SKILL.md'); const stat = await fs.lstat(file); if (!stat.isFile() || stat.size > 1_000_000) continue;
+        const text = await fs.readFile(file, 'utf8'); if (parseSkillMetadata(text)) continue;
+        items.push({ path: file, reason: /^(?:\uFEFF)?---[ \t]*\r?\n/.test(text) ? 'invalid_frontmatter' : 'missing_frontmatter' });
+      } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) errors.push(`Could not inspect ${path.join(root, entry.name)}`); }
+    }
+  }
+  items.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0); return { items, errors };
 }
