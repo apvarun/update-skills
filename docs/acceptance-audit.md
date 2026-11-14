@@ -32,7 +32,7 @@ Release remains blocked on green cross-platform CI and closing the coverage gaps
 | Content comparison | Deterministic manifests, immutable commits, and subtree comparison are exercised by the digest and local Git tests. |
 | Interactive selection | `src/tui.ts` and the five-candidate selection test cover selection; the real PTY fixture is POSIX-only. |
 | Change summaries and diffs | `src/diff.ts` and its test cover bounded diffs, binary files, and ambiguous names. |
-| Local modification protection | Plans and transactions check baseline and installed digests; modified skills are blocked. |
+| Local modification protection | Plans and transactions check baseline and installed digests; modified skills are blocked. Staged updates retain the displaced original, including an edit injected at the swap boundary. |
 | Security rules and policy | SEC001–SEC010 have implementations; heuristic matches are not confirmed advisories. Scanner failures remain unknown. |
 | Backend integration | `skills` is pinned to 1.8.1 and staged output is verified. Supported managed installations require matching source and topology; other cases fail closed. |
 | Backup, verification, recovery | Transaction and recovery tests cover backups, digest mismatch, metadata, and rollback. Recovery is best effort and refuses intervening changes. |

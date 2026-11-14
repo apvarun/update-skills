@@ -326,12 +326,15 @@ test('SDK applies only two selected candidates and records both baselines', asyn
     const installed = await add(f, name, name, `original ${i}`); originals.push(installed);
     sources.push({ path: `.agents/skills/${name}`, uri: repo, ref: 'HEAD', relativePath: `skills/${name}`, baselineDigest: await digestSkill(installed) });
   }
+  await mkdir(path.join(originals[1], '.cache')); await writeFile(path.join(originals[1], '.cache', 'kept'), 'cached');
   git('add', '.'); git('commit', '-m', 'candidates');
   await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources }));
   const client = createClient({ ...f.options, stateDir }); const inventory = await client.list(); const checked = await client.check();
   const all = await client.plan(inventory.map(item => item.id)); const selection = new ReviewSelection(buildReviewRows(inventory, checked, all));
   selection.cursor = 1; selection.toggle(); selection.cursor = 3; selection.toggle();
   const review = selectPlan(all, [...selection.selected]); const results = await client.apply(review); assert.deepEqual(results.map(result => result.status), ['updated', 'updated']);
+  assert.equal(await readFile(path.join(originals[1], '.cache', 'kept'), 'utf8'), 'cached'); assert.match(await readFile(path.join(results[0].retainedPath, 'SKILL.md'), 'utf8'), /original 1/);
+  const events = (await readFile(path.join(stateDir, 'operations.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse); assert.equal(events.find(event => event.skillId === results[0].skillId && event.phase === 'updated').retainedPath, results[0].retainedPath);
   for (let i = 0; i < 5; i++) {
     const text = await readFile(path.join(originals[i], 'SKILL.md'), 'utf8');
     assert.match(text, new RegExp(i === 1 || i === 3 ? `upstream ${i}` : `original ${i}`));
@@ -976,4 +979,18 @@ test('rollback preserves files added during application', async t => {
   const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply() { await writeFile(path.join(installed, 'new-edit.txt'), 'concurrent edit'); } };
   const [result] = await applyPlanWithBackend(review, backend, options); assert.equal(result.status, 'rolled_back'); assert.equal(await digestSkill(installed), baselineDigest);
   const displaced = result.error.match(/Displaced content retained at (.+)\.$/)[1]; assert.equal(await readFile(path.join(displaced, 'new-edit.txt'), 'utf8'), 'concurrent edit'); assert.equal((await list(options)).length, 1);
+});
+
+test('backend retains edits made at the installation swap boundary', async t => {
+  const { createClient } = await import('../dist/index.js'); const { promises: filesystem } = await import('node:fs');
+  const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo); const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+  git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
+  const installed = await add(f, 'one', 'one', 'original'); const canonical = await realpath(installed); const baselineDigest = await digestSkill(installed);
+  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
+  const options = { ...f.options, stateDir: path.join(f.root, 'state') }; const client = createClient(options); const review = await client.plan(['one']); const originalRename = filesystem.rename; let injected = false;
+  filesystem.rename = async (from, to) => { if (!injected && from === canonical && String(to).includes('.update-skills-original-')) { injected = true; await writeFile(path.join(canonical, 'concurrent.txt'), 'preserve me'); } return originalRename.call(filesystem, from, to); };
+  let result; try { [result] = await client.apply(review); } finally { filesystem.rename = originalRename; }
+  assert.equal(injected, true); assert.equal(result.status, 'rolled_back'); assert.equal(await digestSkill(installed), baselineDigest);
+  const retained = result.error.match(/Original content retained at (.+)\.$/)[1]; assert.equal(await readFile(path.join(retained, 'concurrent.txt'), 'utf8'), 'preserve me');
 });

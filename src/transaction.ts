@@ -12,10 +12,11 @@ export interface UpdateResult {
   status: 'updated' | 'skipped' | 'blocked' | 'failed' | 'rolled_back';
   beforeDigest: string;
   afterDigest?: string;
+  retainedPath?: string;
   error?: string;
 }
 /** Implementations are trusted code and must limit writes to the given installation. */
-export interface PreparedUpdate { metadata: { path: string; beforeDigest: string; after: Buffer }[]; apply(): Promise<void> }
+export interface PreparedUpdate { metadata: { path: string; beforeDigest: string; after: Buffer }[]; readonly retainedPath?: string; apply(): Promise<void> }
 export interface UpdateBackend {
   id: string;
   supports(item: UpdatePlanItem, skill: SkillInstallation): Promise<{ supported: boolean; reason?: string; metadataPaths?: string[] }>;
@@ -72,8 +73,9 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
       let metadataWritten = 0;
       let metadata: NonNullable<OperationEvent['metadata']> = [];
       let prepared: PreparedUpdate | undefined;
+      let displacedPath: string | undefined;
       let result: UpdateResult;
-      const event = (phase: OperationEvent['phase']): OperationEvent => ({ schemaVersion: 1, operationId: approved.planId, skillId: item.skillId, timestamp: new Date().toISOString(), phase, canonicalPath: skill.canonicalPath, backupPath: backup, beforeDigest, candidateDigest: item.candidateDigest, ...(metadata.length ? { metadata } : {}) });
+      const event = (phase: OperationEvent['phase']): OperationEvent => ({ schemaVersion: 1, operationId: approved.planId, skillId: item.skillId, timestamp: new Date().toISOString(), phase, canonicalPath: skill.canonicalPath, backupPath: backup, beforeDigest, candidateDigest: item.candidateDigest, ...(metadata.length ? { metadata } : {}), ...(prepared?.retainedPath ? { retainedPath: prepared.retainedPath } : {}), ...(displacedPath ? { displacedPath } : {}) });
       try {
         prepared = backend.prepare ? await backend.prepare(item, skill) : undefined;
         const changes = prepared?.metadata ?? [];
@@ -112,7 +114,7 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
         const provenance = await (await import('./config.js')).sourceForInstallation(config, discovery.cwd ?? process.cwd(), skill.canonicalPath);
         if (!provenance || provenance.uri !== skill.source.uri || provenance.ref !== skill.source.ref || provenance.relativePath !== skill.source.relativePath || provenance.baselineDigest !== skill.configuredBaselineDigest) throw new Error('Provenance configuration changed during update');
         await recordBaseline(root, skill.id, provenance.baselineDigest, afterDigest, skill.canonicalPath, skill.source);
-        result = { skillId: item.skillId, status: 'updated', beforeDigest, afterDigest };
+        result = { skillId: item.skillId, status: 'updated', beforeDigest, afterDigest, ...(prepared?.retainedPath ? { retainedPath: prepared.retainedPath } : {}) };
       } catch {
         if (!backedUp) result = { skillId: item.skillId, status: 'failed', beforeDigest, error: 'Backup, operation log, or verification failed before application.' };
         else {
@@ -130,16 +132,15 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
           }
           // Keep the displaced directory: it may contain edits made while the backend ran.
           const displaced = path.join(path.dirname(skill.canonicalPath), `.update-skills-recovery-${randomUUID()}`);
-          let displacedPath: string | undefined;
           try {
             await fs.mkdir(displaced, { mode: 0o700 });
             const target = path.join(displaced, 'installation');
-            await fs.rename(skill.canonicalPath, target);
-            displacedPath = target;
+            try { await fs.rename(skill.canonicalPath, target); displacedPath = target; }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !prepared?.retainedPath) throw error; await fs.rmdir(displaced); }
             await fs.cp(backup, skill.canonicalPath, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
             if (await digestSkill(skill.canonicalPath) !== beforeDigest) throw new Error('Restored digest differs');
           } catch { recoveryFailed = true; }
-          const retained = displacedPath ? ` Displaced content retained at ${displacedPath}.` : '';
+          const retained = `${displacedPath ? ` Displaced content retained at ${displacedPath}.` : ''}${prepared?.retainedPath ? ` Original content retained at ${prepared.retainedPath}.` : ''}`;
           result = recoveryFailed
             ? { skillId: item.skillId, status: 'failed', beforeDigest, error: `Application failed and recovery was incomplete; backup retained at ${backup}.${retained}` }
             : { skillId: item.skillId, status: 'rolled_back', beforeDigest, error: `Application or verification failed; backup restored.${retained}` };

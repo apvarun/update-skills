@@ -121,21 +121,39 @@ export function createSkillsBackend(options: import('./index.js').ListOptions = 
         const staged = await (await import('./managed-staging.js')).stageManagedProject(skill, item, before.content, owner.mode, owner.scope);
         files = staged.files; metadata = [{ path: metadataFile, beforeDigest: metadataDigest(before.content), after: staged.lockData }];
       } else files = await stageWithSkills(skill, candidate);
-      return { metadata, async apply() {
+      let retainedPath: string | undefined;
+      return { metadata, get retainedPath() { return retainedPath; }, async apply() {
         await verifyAliases(skill);
         if (await digestSkill(skill.canonicalPath) !== item.installedDigest) throw new Error('Installation changed before application.');
-        const old = await manifest(skill.canonicalPath);
-        for (const file of old) await fs.unlink(path.join(skill.canonicalPath, ...file.path.split('/')));
-        const directories = new Set<string>();
-        for (const file of old) { let dir = path.posix.dirname(file.path); while (dir !== '.') { directories.add(dir); dir = path.posix.dirname(dir); } }
-        for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
-          try { await fs.rmdir(path.join(skill.canonicalPath, ...dir.split('/'))); }
-          catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
-        }
-        for (const [name, content] of files) {
-          const file = path.join(skill.canonicalPath, ...name.split('/')); await fs.mkdir(path.dirname(file), { recursive: true });
-          const executable = candidate.executableFiles.includes(name); await fs.writeFile(file, content, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
-          if (executable && process.platform !== 'win32') await fs.chmod(file, 0o755);
+        const holder = await fs.mkdtemp(path.join(path.dirname(skill.canonicalPath), '.update-skills-original-'));
+        const staged = path.join(holder, 'candidate'); const original = path.join(holder, 'installation');
+        let moved = false;
+        try {
+          await fs.cp(skill.canonicalPath, staged, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+          if (await digestSkill(staged) !== item.installedDigest) throw new Error('Installation changed during staging.');
+          const old = await manifest(staged);
+          for (const file of old) await fs.unlink(path.join(staged, ...file.path.split('/')));
+          const directories = new Set<string>();
+          for (const file of old) { let dir = path.posix.dirname(file.path); while (dir !== '.') { directories.add(dir); dir = path.posix.dirname(dir); } }
+          for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
+            try { await fs.rmdir(path.join(staged, ...dir.split('/'))); }
+            catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
+          }
+          for (const [name, content] of files) {
+            const file = path.join(staged, ...name.split('/')); await fs.mkdir(path.dirname(file), { recursive: true });
+            const executable = candidate.executableFiles.includes(name); await fs.writeFile(file, content, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
+            if (executable && process.platform !== 'win32') await fs.chmod(file, 0o755);
+          }
+          if (await digestSkill(staged) !== item.candidateDigest) throw new Error('Staged content differs from the approved candidate.');
+          await verifyAliases(skill);
+          await fs.rename(skill.canonicalPath, original); moved = true; retainedPath = original;
+          if (await digestSkill(original) !== item.installedDigest) throw new Error('Installation changed during application.');
+          // Exclusive creation prevents replacing a path created by another process.
+          await fs.mkdir(skill.canonicalPath, { mode: (await fs.stat(original)).mode & 0o777 });
+          for (const entry of await fs.readdir(staged)) await fs.cp(path.join(staged, entry), path.join(skill.canonicalPath, entry), { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        } finally {
+          if (moved) await fs.rm(staged, { recursive: true, force: true }).catch(() => {});
+          else await fs.rm(holder, { recursive: true, force: true }).catch(() => {});
         }
       } };
     }
