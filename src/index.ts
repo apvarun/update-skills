@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
 import { parseDocument } from 'yaml';
-import { loadConfig, sourceForInstallation } from './config.js';
+import { loadConfig, sourceInstallations, sourceForPath } from './config.js';
 import { defaultStateDir, physicalKey, readState, sameProvenance, sourceIdentity } from './state.js';
 import { defaultCacheDir } from './cache.js';
 
@@ -89,6 +89,7 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
   const home = path.resolve(opts.home ?? os.homedir());
   const config = await loadConfig({ cwd, home });
   const baselineState = await readState(path.resolve(opts.stateDir ?? defaultStateDir(home)));
+  const sources = await sourceInstallations(config, cwd);
   const project = opts.project ?? (opts.global ? false : config.discovery?.project ?? true);
   const global = opts.global ?? (opts.project ? false : config.discovery?.global ?? true);
   const roots: { dir: string; agent: string; scope: 'project' | 'global' }[] = [];
@@ -122,7 +123,7 @@ export async function list(options: ListOptions = {}): Promise<SkillInstallation
       if (existing) { if (!existing.aliases.includes(alias)) existing.aliases.push(alias); if (!existing.agents.includes(root.agent)) existing.agents.push(root.agent); continue; }
       let digest = ''; let state: SkillState = 'untracked';
       try { digest = await digestSkill(canonical); } catch { state = 'unsupported'; }
-      const provenance = await sourceForInstallation(config, cwd, canonical);
+      const provenance = sourceForPath(sources, canonical);
       let source: SourceRef = { ...unknownSource };
       let baselineDigest: string | undefined;
       if (provenance) {

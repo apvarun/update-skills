@@ -65,13 +65,22 @@ export async function loadConfig(options: { cwd?: string; home?: string; env?: N
   return ConfigSchema.parse(config);
 }
 
-/** Match configured paths by physical installation, rejecting conflicting aliases. */
-export async function sourceForInstallation(config: Config, cwd: string, canonicalPath: string): Promise<SourceConfig | undefined> {
-  const matches: SourceConfig[] = [];
+/** Resolve configured paths once, preserving duplicate records for conflict detection. */
+export async function sourceInstallations(config: Config, cwd: string): Promise<Map<string, SourceConfig[]>> {
+  const byPath = new Map<string, SourceConfig[]>();
   for (const source of config.sources ?? []) {
-    try { if (await fs.realpath(path.resolve(cwd, source.path)) === canonicalPath) matches.push(source); }
-    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
+    try {
+      const canonical = await fs.realpath(path.resolve(cwd, source.path));
+      byPath.set(canonical, [...(byPath.get(canonical) ?? []), source]);
+    } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
   }
+  return byPath;
+}
+export function sourceForPath(sources: Map<string, SourceConfig[]>, canonicalPath: string): SourceConfig | undefined {
+  const matches = sources.get(canonicalPath) ?? [];
   if (matches.length > 1) throw new Error('Multiple source records refer to the same installation.');
   return matches[0];
+}
+export async function sourceForInstallation(config: Config, cwd: string, canonicalPath: string): Promise<SourceConfig | undefined> {
+  return sourceForPath(await sourceInstallations(config, cwd), canonicalPath);
 }
