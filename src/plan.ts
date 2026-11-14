@@ -61,6 +61,14 @@ export async function scanCandidate(skill: Awaited<ReturnType<typeof list>>[numb
   return findings;
 }
 
+/** Evaluate unresolved findings; heuristic severity is not an advisory. */
+export function findingPolicyReasons(findings: SecurityFinding[], blockNewHighConfidenceHigh: boolean): string[] {
+  const reasons: string[] = [];
+  if (findings.some(f => f.kind === 'confirmed_advisory' && f.severity === 'critical')) reasons.push('Unresolved confirmed critical advisory.');
+  if (blockNewHighConfidenceHigh && findings.some(f => f.introducedByUpdate && f.confidence === 'high' && ['high', 'critical'].includes(f.severity))) reasons.push('New high-confidence, high-severity finding.');
+  return reasons;
+}
+
 /** Create a frozen review plan. Blocked items cannot be authorized by selection alone. */
 export async function plan(ids: string[], options: ListOptions = {}): Promise<UpdatePlan> {
   if (!ids.length) throw new Error('Select at least one skill');
@@ -92,7 +100,7 @@ export async function plan(ids: string[], options: ListOptions = {}): Promise<Up
       }
     }
     if (candidate && candidate.candidateDigest === skill.installedDigest) reasons.push('Candidate matches installed content.');
-    if (policy.blockNewHighConfidenceHigh && candidateFindings.some(f => f.introducedByUpdate && f.confidence === 'high' && ['high', 'critical'].includes(f.severity))) reasons.push('New high-confidence, high-severity finding.');
+    reasons.push(...findingPolicyReasons(candidateFindings, policy.blockNewHighConfidenceHigh));
     items.push({ skillId: skill.id, installedDigest: skill.installedDigest, candidateDigest: candidate?.candidateDigest ?? '', ...(candidate ? { resolvedAt: candidate.resolvedAt, fromCache: candidate.fromCache } : {}), source: { ...skill.source, commit: candidate?.commit ?? null }, decision: reasons.length ? 'blocked' : 'selected', reasons });
   }
   return deepFreeze(UpdatePlanSchema.parse({ schemaVersion: 1, planId: randomUUID(), createdAt: new Date().toISOString(), items, findings, policyHash: `sha256:${hash(JSON.stringify(policy))}` }));

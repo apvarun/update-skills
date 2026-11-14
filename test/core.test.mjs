@@ -924,3 +924,10 @@ test('CLI emits schema-valid reports for recovery failure, policy block, and uns
     const report = JSON.parse(result.stdout); assert.equal(validate(report), true, JSON.stringify(validate.errors)); assert.ok(report.errors.length); assert.equal(await digestSkill(installed), before);
   }
 });
+
+test('policy blocks confirmed critical advisories independently of heuristic settings', async () => {
+  const { findingPolicyReasons } = await import('../dist/plan.js');
+  const finding = { id: 'advisory', skillId: 'skill', kind: 'confirmed_advisory', severity: 'critical', title: 'Advisory', explanation: 'Confirmed', source: 'fixture', confidence: 'medium', introducedByUpdate: null };
+  assert.deepEqual(findingPolicyReasons([finding], false), ['Unresolved confirmed critical advisory.']);
+  assert.deepEqual(findingPolicyReasons([{ ...finding, kind: 'static_rule', severity: 'medium' }], true), []);
+});
