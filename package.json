@@ -23,7 +23,8 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.mjs",
-    "schema:generate": "npm run build && node scripts/generate-schema.mjs"
+    "schema:generate": "npm run build && node scripts/generate-schema.mjs",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "commander": "14.0.2",
