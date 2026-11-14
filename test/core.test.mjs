@@ -315,7 +315,7 @@ test('successful transactions persist a clean baseline without editing project c
 });
 
 test('SDK applies only two selected candidates and records both baselines', async t => {
-  const { createClient } = await import('../dist/index.js');
+  const { createClient, selectPlan } = await import('../dist/index.js'); const { buildReviewRows, ReviewSelection } = await import('../dist/tui.js');
   const f = await fixture(t); const repo = path.join(f.root, 'repo'); const stateDir = path.join(f.root, 'state'); await mkdir(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
   git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
@@ -328,8 +328,10 @@ test('SDK applies only two selected candidates and records both baselines', asyn
   }
   git('add', '.'); git('commit', '-m', 'candidates');
   await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources }));
-  const client = createClient({ ...f.options, stateDir }); const review = await client.plan(['skill-1', 'skill-3']);
-  const results = await client.apply(review); assert.deepEqual(results.map(result => result.status), ['updated', 'updated']);
+  const client = createClient({ ...f.options, stateDir }); const inventory = await client.list(); const checked = await client.check();
+  const all = await client.plan(inventory.map(item => item.id)); const selection = new ReviewSelection(buildReviewRows(inventory, checked, all));
+  selection.cursor = 1; selection.toggle(); selection.cursor = 3; selection.toggle();
+  const review = selectPlan(all, [...selection.selected]); const results = await client.apply(review); assert.deepEqual(results.map(result => result.status), ['updated', 'updated']);
   for (let i = 0; i < 5; i++) {
     const text = await readFile(path.join(originals[i], 'SKILL.md'), 'utf8');
     assert.match(text, new RegExp(i === 1 || i === 3 ? `upstream ${i}` : `original ${i}`));
