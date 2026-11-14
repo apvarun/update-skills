@@ -26,7 +26,7 @@ function print(command: string, data: unknown, json: boolean, errors: string[] =
 }
 common(program.command('list').description('List installed skills')).action(async o => {
   const skills = await list(opts(o));
-  print('list', o.json ? skills : skills.length ? skills.map(s => `${s.name}\t${s.agents.join(',')}\t${s.scope}\t${s.source.uri ?? 'unknown'}\t${s.state}\t${s.canonicalPath}`).join('\n') : 'No skills found.', !!o.json);
+  print('list', o.json ? skills : skills.length ? ['NAME\tAGENTS\tSCOPE\tSOURCE\tSTATE\tINSTALLED', ...skills.map(s => `${s.name}\t${s.agents.join(',')}\t${s.scope}\t${s.source.uri ?? 'unknown'}\t${s.state}\t${s.canonicalPath}`)].join('\n') : 'No skills found.', !!o.json);
 });
 common(program.command('check').description('Check for upstream changes').option('--all').option('--offline').option('--fail-on <severity>')).action(async o => {
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);

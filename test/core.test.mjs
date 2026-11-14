@@ -931,3 +931,9 @@ test('policy blocks confirmed critical advisories independently of heuristic set
   assert.deepEqual(findingPolicyReasons([finding], false), ['Unresolved confirmed critical advisory.']);
   assert.deepEqual(findingPolicyReasons([{ ...finding, kind: 'static_rule', severity: 'medium' }], true), []);
 });
+
+test('text inventory labels its columns', async t => {
+  const f = await fixture(t); await add(f, 'one', 'one');
+  const result = spawnSync(process.execPath, [path.resolve('dist/cli.js'), 'list', '--project'], { cwd: f.cwd, env: { ...process.env, HOME: f.home, USERPROFILE: f.home }, encoding: 'utf8' });
+  assert.equal(result.status, 0); assert.match(result.stdout, /^NAME\tAGENTS\tSCOPE\tSOURCE\tSTATE\tINSTALLED\n/);
+});
