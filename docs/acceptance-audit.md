@@ -40,4 +40,4 @@ Release remains blocked on green cross-platform CI and closing the coverage gaps
 | Exact duplicates | Digest groups and read-only behavior are covered by dedupe tests. |
 | Offline and dry run | Remote offline cache and dry-run tests cover their respective paths. Managed lockfile updates are blocked offline. |
 
-The optional Snyk adapter, similarity reporting, SARIF export, and recovery command are implemented and tested. Release automation, a public schema, beta publication, and green Linux/Windows CI remain unverified or incomplete; no release has been published.
+The optional Snyk adapter, similarity reporting, SARIF export, and recovery command are implemented and tested. The manual release workflow runs the CI matrix and prepares an npm artifact, but has not run on GitHub. A public schema, beta publication, and green Linux/Windows CI remain unverified or incomplete; no release has been published.
