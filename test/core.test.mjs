@@ -649,7 +649,7 @@ test('interactive review selects only eligible rows and displays sanitized evide
   const key = name => input.emit('keypress', name, { name });
   key('a'); key('down'); key('space'); key('s'); key('x'); key('d'); await new Promise(resolve => setImmediate(resolve)); key('x'); key('return');
   const selected = await running; assert.equal(selected.length, 2); assert.equal(selected.includes(rows[1].skill.id), false); assert.equal(input.isRaw, false);
-  assert.match(outputText, /security/); assert.match(outputText, /changed\[31m content/); assert.doesNotMatch(outputText, /changed\x1b/);
+  assert.match(outputText, /security/); assert.match(outputText, /changed\\x1b\[31m content/); assert.doesNotMatch(outputText, /changed\x1b/);
 });
 
 test('reviewed plan selection retains candidate identity and rejects blocked entries', async t => {

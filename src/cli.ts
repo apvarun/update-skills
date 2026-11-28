@@ -11,6 +11,7 @@ import { createSkillsBackend } from './skills-backend.js';
 import { buildReviewRows, runReview } from './tui.js';
 import { z } from 'zod';
 import { toolVersion } from './version.js';
+import { safeJson, safeLine, safeText } from './terminal.js';
 
 const program = new Command();
 program.name('update-skills').description('Review and audit installed agent skills').version(toolVersion).showHelpAfterError().exitOverride();
@@ -22,12 +23,12 @@ function meetsThreshold(severity: Severity, threshold: Severity): boolean {
 }
 function opts(o: { project?: boolean; global?: boolean; offline?: boolean }): ListOptions { return { ...(o.offline ? { offline: true } : {}), ...(o.project ? { project: true } : {}), ...(o.global ? { global: true } : {}) }; }
 function print(command: string, data: unknown, json: boolean, errors: string[] = [], inventory: Awaited<ReturnType<typeof list>> = []) {
-  if (json) console.log(JSON.stringify(makeJsonReport(command, data, errors, inventory), null, 2));
-  else console.log(typeof data === 'string' ? data : JSON.stringify(data, null, 2));
+  if (json) console.log(safeJson(makeJsonReport(command, data, errors, inventory)));
+  else console.log(typeof data === 'string' ? safeText(data) : safeJson(data));
 }
 common(program.command('list').description('List installed skills')).action(async o => {
   const skills = await list(opts(o));
-  print('list', o.json ? skills : skills.length ? ['NAME\tAGENTS\tSCOPE\tSOURCE\tSTATE\tINSTALLED', ...skills.map(s => `${s.name}\t${s.agents.join(',')}\t${s.scope}\t${s.source.uri ?? 'unknown'}\t${s.state}\t${s.canonicalPath}`)].join('\n') : 'No skills found.', !!o.json);
+  print('list', o.json ? skills : skills.length ? ['NAME\tAGENTS\tSCOPE\tSOURCE\tSTATE\tINSTALLED', ...skills.map(s => [s.name, s.agents.join(','), s.scope, s.source.uri ?? 'unknown', s.state, s.canonicalPath].map(safeLine).join('\t'))].join('\n') : 'No skills found.', !!o.json);
 });
 common(program.command('check').description('Check for upstream changes').option('--all').option('--offline').option('--fail-on <severity>')).action(async o => {
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);
@@ -42,7 +43,7 @@ common(program.command('check').description('Check for upstream changes').option
 common(program.command('audit').description('Inspect skill content without executing it').option('--changed').option('--scanner <scanner>', 'builtin or snyk (Snyk uploads skill content)').option('--offline').option('--format <format>', 'text or sarif', 'text').option('--fail-on <severity>')).action(async o => {
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);
   if (!['text', 'sarif'].includes(o.format) || (o.json && o.format === 'sarif')) throw new Error('Choose --json or --format sarif.');
-  const report = await audit({ ...opts(o), scanner: o.scanner, changed: !!o.changed, offline: o.offline }); if (o.format === 'sarif') console.log(JSON.stringify(toSarif(report, await list(opts(o)), { changed: !!o.changed }), null, 2));
+  const report = await audit({ ...opts(o), scanner: o.scanner, changed: !!o.changed, offline: o.offline }); if (o.format === 'sarif') console.log(safeJson(toSarif(report, await list(opts(o)), { changed: !!o.changed })));
   else print('audit', report, !!o.json, report.errors, o.json ? await list(opts(o)) : []);
   if (report.scannerStatus === 'unknown') process.exitCode = report.scannerFailure === 'unsupported' ? 6 : 3;
   else if (o.failOn && report.findings.some(f => meetsThreshold(f.severity, o.failOn))) process.exitCode = 1;
@@ -101,7 +102,7 @@ common(program.command('update').description('Review and apply selected updates'
   }));
   if (o.dryRun) { const errors = [...unknown, ...review.items.filter(item => item.decision === 'blocked').map(item => `${item.skillId}: ${item.reasons.join(' ')}`)]; print('update', { dryRun: true, plan: review, details }, !!o.json, errors, inventory); if (review.items.some(item => item.decision === 'blocked')) process.exitCode = 5; else if (unknown.length) process.exitCode = 3; return; }
   if (interactive && !o.yes) {
-    console.log(JSON.stringify({ planId: review.planId, details, backup: 'Backups are retained in local update-skills state; recovery is best effort.' }, null, 2));
+    console.log(safeJson({ planId: review.planId, details, backup: 'Backups are retained in local update-skills state; recovery is best effort.' }));
     const { createInterface } = await import('node:readline/promises');
     const prompt = createInterface({ input: process.stdin, output: process.stdout });
     let answer: string;
@@ -121,7 +122,7 @@ common(program.command('trust-source').argument('<skill>').description('Review a
   const review = await reviewSourceTrust(skill, opts(o));
   if (o.dryRun) { print('trust-source', { dryRun: true, review }, !!o.json); return; }
   if (interactive && !o.yes) {
-    console.log(JSON.stringify(review, null, 2));
+    console.log(safeJson(review));
     const { createInterface } = await import('node:readline/promises'); const prompt = createInterface({ input: process.stdin, output: process.stdout });
     let answer: string; try { answer = await prompt.question('Accept this source change? Type yes to confirm: '); } finally { prompt.close(); }
     if (answer.trim().toLowerCase() !== 'yes') { console.log('Source change not accepted.'); return; }
@@ -130,16 +131,16 @@ common(program.command('trust-source').argument('<skill>').description('Review a
 });
 common(program.command('recover').argument('<operation-id>').argument('<skill-id>').description('Restore a verified retained backup')).action(async (operationId, skillId, o) => {
   try { const result = await recover(operationId, skillId, opts(o)); print('recover', result, !!o.json); }
-  catch (error) { const message = error instanceof Error ? error.message : 'Recovery failed.'; print('recover', null, !!o.json, [message]); if (!o.json) console.error(message); process.exitCode = /changed|overwrite|later update/i.test(message) ? 5 : 4; }
+  catch (error) { const message = error instanceof Error ? error.message : 'Recovery failed.'; print('recover', null, !!o.json, [message]); if (!o.json) console.error(safeText(message)); process.exitCode = /changed|overwrite|later update/i.test(message) ? 5 : 4; }
 });
 common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--offline').option('--format <format>', 'unified', 'unified')).action(async (skill, o) => {
   if (o.format !== 'unified') throw new Error('Only unified diff format is supported.');
   const result = await diffSkill(skill, { ...opts(o), stat: !!o.stat });
-  const summary = result.changes.map(change => `${change.type}\t${change.path}${change.isBinary ? ' (binary)' : ''}`).join('\n');
+  const summary = result.changes.map(change => `${change.type}\t${safeLine(change.path)}${change.isBinary ? ' (binary)' : ''}`).join('\n');
   print('diff', o.json ? result : o.stat ? summary || 'No changes.' : result.patch || 'No changes.', !!o.json, [], o.json ? await list(opts(o)) : []);
 });
 try { await program.parseAsync(process.argv); }
 catch (error) {
   if (error instanceof CommanderError) { if (error.code !== 'commander.helpDisplayed' && error.code !== 'commander.version') { if (process.argv.includes('--json')) print('error', null, true, [error.message]); process.exitCode = 2; } }
-  else { const message = error instanceof Error ? error.message : String(error); if (process.argv.includes('--json')) print('error', null, true, [message]); else console.error(message); process.exitCode = /(?:fetch failed|source resolution|unavailable offline|timed out)/i.test(message) ? 3 : 2; }
+  else { const message = error instanceof Error ? error.message : String(error); if (process.argv.includes('--json')) print('error', null, true, [message]); else console.error(safeText(message)); process.exitCode = /(?:fetch failed|source resolution|unavailable offline|timed out)/i.test(message) ? 3 : 2; }
 }

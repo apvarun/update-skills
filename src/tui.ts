@@ -2,10 +2,10 @@ import { emitKeypressEvents } from 'node:readline';
 import type { ReadStream, WriteStream } from 'node:tty';
 import type { CheckReport, SecurityFinding, SkillInstallation } from './index.js';
 import type { UpdatePlan } from './plan.js';
+import { safeLine, safeText } from './terminal.js';
 
 export interface ReviewRow { skill: SkillInstallation; candidate: CheckReport['skills'][number] | undefined; decision: 'selected' | 'blocked' | 'unknown'; fromCache?: boolean; reasons: string[]; findings: SecurityFinding[] }
 const severityOrder = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
-const safe = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 
 /** State is separate from terminal rendering, so disabled rows cannot be selected. */
 export class ReviewSelection {
@@ -31,7 +31,7 @@ export async function runReview(rows: ReviewRow[], showDiff: (row: ReviewRow) =>
   const wasRaw = input.isRaw; const wasPaused = input.isPaused();
   let detail: string | null = null; let busy = false; let message = '';
   const draw = () => {
-    if (detail !== null) { output.write(`\x1b[2J\x1b[H${safe(detail)}\n\nPress any key to return\n`); return; }
+    if (detail !== null) { output.write(`\x1b[2J\x1b[H${safeText(detail)}\n\nPress any key to return\n`); return; }
     const height = Math.max(4, (output.rows || 24) - 8);
     const start = Math.max(0, Math.min(selection.cursor - Math.floor(height / 2), rows.length - height));
     const lines = ['update-skills — Update Review', `${rows.length} skills · ${rows.filter(row => row.candidate?.status === 'update_available').length} updates · ${rows.filter(row => row.decision === 'blocked').length} blocked`, '', '    SELECT  SKILL                     CHANGE             SECURITY  STATE'];
@@ -40,9 +40,9 @@ export async function runReview(rows: ReviewRow[], showDiff: (row: ReviewRow) =>
       const securityUnknown = row.reasons.some(reason => /security status is unknown|security scan failed/i.test(reason));
       const security = securityUnknown ? 'unknown' : finding?.severity ?? (row.decision !== 'selected' ? 'unknown' : 'none');
       const check = row.decision !== 'selected' ? '[-]' : selection.selected.has(row.skill.id) ? '[x]' : '[ ]';
-      lines.push(`${start + offset === selection.cursor ? ' >' : '  '}  ${check}     ${safe(row.skill.name).slice(0, 24).padEnd(24)}  ${`${row.candidate?.status ?? 'unknown'}${row.fromCache ? '*' : ''}`.padEnd(17)}  ${security.padEnd(8)}  ${row.skill.state}`);
+      lines.push(`${start + offset === selection.cursor ? ' >' : '  '}  ${check}     ${safeLine(row.skill.name).slice(0, 24).padEnd(24)}  ${`${row.candidate?.status ?? 'unknown'}${row.fromCache ? '*' : ''}`.padEnd(17)}  ${security.padEnd(8)}  ${row.skill.state}`);
     });
-    lines.push('', `${selection.selected.size} selected${message ? ` — ${safe(message)}` : ''}`, '↑/↓ Move  Space Select  D Diff  S Security  A Eligible  N None  Enter Review  Q Quit', ...(rows.some(row => row.fromCache) ? ['* Cached candidate; open Diff for its resolution time.'] : []));
+    lines.push('', `${selection.selected.size} selected${message ? ` — ${safeLine(message)}` : ''}`, '↑/↓ Move  Space Select  D Diff  S Security  A Eligible  N None  Enter Review  Q Quit', ...(rows.some(row => row.fromCache) ? ['* Cached candidate; open Diff for its resolution time.'] : []));
     output.write(`\x1b[2J\x1b[H${lines.join('\n')}\n`);
   };
   emitKeypressEvents(input); input.setRawMode(true); input.resume();

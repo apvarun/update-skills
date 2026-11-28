@@ -1,0 +1,50 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { digestSkill } from '../dist/index.js';
+
+for (const key of Object.keys(process.env)) if (key.startsWith('XDG_') || key.startsWith('UPDATE_SKILLS_')) delete process.env[key];
+
+const cli = path.resolve('dist/cli.js');
+const skill = (body = '', name = 'one') => `---\nname: ${name}\ndescription: Test skill\n---\n${body}\n`;
+
+async function write(root, files) {
+  for (const [name, content] of Object.entries(files)) {
+    const file = path.join(root, name); await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, content);
+  }
+}
+/** One tracked project skill whose local Git source holds the candidate. */
+async function fixture(t, { before = { 'SKILL.md': skill('old') }, after = { 'SKILL.md': skill('new') } } = {}) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'update-skills-safety-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home'); const cwd = path.join(root, 'project'); const repo = path.join(root, 'repo');
+  const installed = path.join(cwd, '.agents', 'skills', 'one');
+  await mkdir(home); await write(installed, before); await write(path.join(repo, 'one'), after);
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.test', ...args], { stdio: 'pipe' });
+  git('init'); git('add', '.'); git('commit', '-m', 'candidate');
+  const baselineDigest = await digestSkill(installed);
+  const source = { path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'one', baselineDigest };
+  const configFile = path.join(cwd, '.update-skills.json');
+  await writeFile(configFile, JSON.stringify({ sources: [source] }));
+  const stateDir = path.join(root, 'state', 'update-skills');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_STATE_HOME: path.join(root, 'state'), XDG_CONFIG_HOME: path.join(root, 'config'), XDG_CACHE_HOME: path.join(root, 'cache') };
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf8' });
+  const options = { cwd, home, project: true, stateDir, cacheDir: path.join(root, 'cache', 'update-skills') };
+  return { root, home, cwd, repo, installed, source, configFile, stateDir, env, run, options, git, baselineDigest };
+}
+
+test('text output shows control and bidirectional characters instead of emitting them', async t => {
+  const hostile = 'safe\u001b[2K\rhidden\u009b‮';
+  const f = await fixture(t, { after: { 'SKILL.md': skill(hostile) } });
+  await write(path.join(f.cwd, '.agents', 'skills', 'two'), { 'SKILL.md': '---\nname: "two\\e[2J\\tname"\ndescription: Test\n---\n' });
+  const raw = /[\u001b\r\u009b‮]/;
+  for (const args of [['diff', 'one'], ['diff', 'one', '--json'], ['list'], ['list', '--json'], ['audit', '--changed']]) {
+    const result = f.run(...args); assert.equal(raw.test(result.stdout + result.stderr), false, args.join(' '));
+  }
+  assert.match(f.run('diff', 'one').stdout, /safe\\x1b\[2K\\x0dhidden\\x9b\\u202e/);
+  assert.match(f.run('list').stdout, /two\\x1b\[2J\\x09name/);
+  assert.match(JSON.parse(f.run('diff', 'one', '--json').stdout).data.patch, /safe\u001b\[2K/);
+});
