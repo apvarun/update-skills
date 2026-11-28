@@ -30,6 +30,7 @@ function clean(value: unknown): unknown {
   return value;
 }
 function codeFor(command: string, message: string): string {
+  if (/requires review|verified clean baseline|high-severity finding|critical advisory/i.test(message)) return 'POLICY_BLOCKED';
   if (/ambiguous|invalid|require|choose|duplicate|not found|unknown option|missing argument/i.test(message)) return 'INVALID_ARGUMENT';
   if (/unknown|source|provenance|resolution|offline|fetch|timed out/i.test(message)) return 'SOURCE_UNAVAILABLE';
   if (/blocked|modified|policy/i.test(message)) return 'POLICY_BLOCKED';
@@ -53,8 +54,10 @@ export function makeJsonReport(command: string, data: unknown, errors: string[] 
     const decision = detail?.decision === 'selected' || detail?.status === 'updated' ? 'allow' as const : detail?.decision === 'blocked' || detail?.status === 'blocked' ? 'block' as const : null;
     return { id: skill.id, name: skill.name, state: skill.state, updateStatus: candidate?.status ?? null, installedDigest: skill.installedDigest, candidateDigest: candidate?.candidateDigest ?? null, candidateCommit: candidate?.candidateCommit ?? null, resolvedAt: candidate?.resolvedAt ?? null, fromCache: candidate?.fromCache ?? null, policyDecision: decision, findings: findings.filter(item => item.skillId === skill.id) };
   }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  // An operation that was refused or failed is an error; `unknown` means a result could not be determined.
+  const failed = command === 'error' || (data === null && errorMessages.length > 0) || details.some(detail => detail.status === 'failed' || detail.status === 'rolled_back');
   const report = { schemaVersion: 1 as const, generatedAt: new Date().toISOString(), tool: { name: 'update-skills' as const, version: toolVersion }, command,
-    status: errorMessages.length ? 'unknown' as const : findings.length || candidates.some(item => item.status === 'update_available') || (command === 'dedupe' && ((Array.isArray(object.groups) && object.groups.length > 0) || (Array.isArray(object.similar) && object.similar.length > 0) || (Array.isArray(object.tips) && object.tips.length > 0) || (Array.isArray(object.invalidMetadata) && object.invalidMetadata.length > 0))) ? 'findings' as const : 'success' as const,
+    status: failed ? 'error' as const : errorMessages.length ? 'unknown' as const : findings.length || candidates.some(item => item.status === 'update_available') || (command === 'dedupe' && ((Array.isArray(object.groups) && object.groups.length > 0) || (Array.isArray(object.similar) && object.similar.length > 0) || (Array.isArray(object.tips) && object.tips.length > 0) || (Array.isArray(object.invalidMetadata) && object.invalidMetadata.length > 0))) ? 'findings' as const : 'success' as const,
     summary: { installed: installations.length, updatesAvailable: candidates.filter(item => item.status === 'update_available').length, modified: installations.filter(item => item.state === 'modified').length, blocked: details.filter(item => item.decision === 'blocked' || item.status === 'blocked').length, findingsBySeverity: counts },
     skills, errors: errorMessages.map(message => ({ code: codeFor(command, message), message })), data };
   return JsonReportSchema.parse(clean(report));

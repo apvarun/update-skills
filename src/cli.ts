@@ -30,7 +30,7 @@ common(program.command('list').description('List installed skills')).action(asyn
   const skills = await list(opts(o));
   print('list', o.json ? skills : skills.length ? ['NAME\tAGENTS\tSCOPE\tSOURCE\tSTATE\tINSTALLED', ...skills.map(s => [s.name, s.agents.join(','), s.scope, s.source.uri ?? 'unknown', s.state, s.canonicalPath].map(safeLine).join('\t'))].join('\n') : 'No skills found.', !!o.json);
 });
-common(program.command('check').description('Check for upstream changes').option('--all').option('--offline').option('--fail-on <severity>')).action(async o => {
+common(program.command('check').description('Check for upstream changes').option('--all', 'check every discovered skill (the default)').option('--offline').option('--fail-on <severity>')).action(async o => {
   if (o.failOn) z.enum(['critical','high','medium','low','info','unknown']).parse(o.failOn);
   const report = await check({ ...opts(o), offline: o.offline });
   const scan = o.failOn ? await audit({ ...opts(o), changed: true, offline: o.offline }) : undefined;
@@ -61,7 +61,7 @@ common(program.command('update').description('Review and apply selected updates'
   if (o.only && o.all) throw new Error('Choose either --only or --all.');
   if (!interactive && (!(o.only || o.all) || !(o.yes || o.dryRun))) {
     const errors = ['Non-interactive updates require --only or --all, plus --yes to apply.'];
-    print('update', { results: [] }, !!o.json, errors); if (!o.json) console.error(errors[0]); process.exitCode = 2; return;
+    print('update', null, !!o.json, errors); if (!o.json) console.error(errors[0]); process.exitCode = 2; return;
   }
   const discovery = opts(o); const inventory = await list(discovery); const checked = await check(discovery); const client = createClient(discovery); const backend = createSkillsBackend(discovery);
   let ids: string[]; let reviewedPlan: UpdatePlan | undefined;

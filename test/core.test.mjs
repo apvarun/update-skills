@@ -51,7 +51,7 @@ test('unknown check, evidence-backed audit and reporting-only dedupe', async t =
 test('CLI refuses noninteractive update and emits JSON envelope', async t => {
   const f = await fixture(t); await add(f, 'one', 'one'); const cli = path.resolve('dist/cli.js');
   const result = spawnSync(process.execPath, [cli, 'update', '--json'], { cwd: f.cwd, encoding: 'utf8' });
-  assert.equal(result.status, 2); const report = JSON.parse(result.stdout); assert.equal(report.schemaVersion, 1); assert.equal(report.status, 'unknown'); assert.ok(report.errors.length);
+  assert.equal(result.status, 2); const report = JSON.parse(result.stdout); assert.equal(report.schemaVersion, 1); assert.equal(report.status, 'error'); assert.ok(report.errors.length);
   const inventory = JSON.parse(execFileSync(process.execPath, [cli, 'list', '--project', '--json'], { cwd: f.cwd, encoding: 'utf8' })); assert.equal(inventory.data.length, 1);
 });
 

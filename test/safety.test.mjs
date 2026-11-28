@@ -143,3 +143,15 @@ test('relative local sources do not depend on the process directory', async t =>
   await writeFile(f.configFile, JSON.stringify({ sources: [{ ...f.source, uri: '../repo' }] }));
   assert.equal((await check(f.options)).skills[0].status, 'update_available');
 });
+
+test('JSON reports separate refused or failed operations from unknown results', async t => {
+  const f = await fixture(t);
+  for (const args of [['update'], ['diff', 'absent'], ['nonsense'], ['recover', '00000000-0000-4000-8000-000000000000', `skill:${'0'.repeat(24)}`]]) {
+    assert.equal(JSON.parse(f.run(...args, '--json').stdout).status, 'error', args.join(' '));
+  }
+  await writeFile(path.join(f.installed, 'local'), 'edit');
+  const blocked = JSON.parse(f.run('update', '--only', 'one', '--dry-run', '--json').stdout);
+  assert.equal(blocked.errors[0].code, 'POLICY_BLOCKED');
+  await rm(f.configFile);
+  assert.equal(JSON.parse(f.run('check', '--all', '--json').stdout).status, 'unknown');
+});
