@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import type { Log, Result, ReportingDescriptor, Notification } from 'sarif';
 import type { AuditReport, SecurityFinding, SkillInstallation } from './index.js';
 import { redactText } from './report.js';
+import { toolVersion } from './version.js';
 
 const schema = 'https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json';
 function ruleId(finding: SecurityFinding): string { return finding.kind === 'external_scanner' ? `SNYK-${finding.evidence?.ruleId ?? 'UNKNOWN'}` : finding.evidence?.ruleId ?? finding.id; }
@@ -35,5 +36,5 @@ export function toSarif(report: AuditReport, skills: SkillInstallation[], option
     return { ruleId: id, level: severity(finding), message: { text: redactText(finding.explanation) }, ...(locations ? { locations } : {}), partialFingerprints: { 'update-skills/v1': finding.id }, properties: { skillId: finding.skillId, severity: finding.severity, kind: finding.kind, confidence: finding.confidence, source: finding.source, introducedByUpdate: finding.introducedByUpdate } };
   });
   const notifications: Notification[] = report.errors.map(error => ({ level: 'error', message: { text: redactText(error) } }));
-  return { $schema: schema, version: '2.1.0', runs: [{ tool: { driver: { name: 'update-skills', version: '0.1.0', rules: [...ruleMap.values()] } }, results, invocations: [{ executionSuccessful: report.scannerStatus === 'complete', ...(notifications.length ? { toolExecutionNotifications: notifications } : {}) }] }], properties: { status: report.scannerStatus === 'unknown' ? 'unknown' : results.length ? 'findings' : 'success', errors: report.errors.map(redactText), schemaVersion: 1, candidateLocations: !!options.changed } };
+  return { $schema: schema, version: '2.1.0', runs: [{ tool: { driver: { name: 'update-skills', version: toolVersion, rules: [...ruleMap.values()] } }, results, invocations: [{ executionSuccessful: report.scannerStatus === 'complete', ...(notifications.length ? { toolExecutionNotifications: notifications } : {}) }] }], properties: { status: report.scannerStatus === 'unknown' ? 'unknown' : results.length ? 'findings' : 'success', errors: report.errors.map(redactText), schemaVersion: 1, candidateLocations: !!options.changed } };
 }

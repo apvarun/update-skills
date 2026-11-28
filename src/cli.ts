@@ -10,9 +10,10 @@ import { screenPlan, selectPlan, type UpdatePlan } from './plan.js';
 import { createSkillsBackend } from './skills-backend.js';
 import { buildReviewRows, runReview } from './tui.js';
 import { z } from 'zod';
+import { toolVersion } from './version.js';
 
 const program = new Command();
-program.name('update-skills').description('Review and audit installed agent skills').version('0.1.0').showHelpAfterError().exitOverride();
+program.name('update-skills').description('Review and audit installed agent skills').version(toolVersion).showHelpAfterError().exitOverride();
 function common(command: Command) { return command.option('--project', 'project scope only').option('--global', 'global scope only').option('--json', 'JSON output'); }
 function meetsThreshold(severity: Severity, threshold: Severity): boolean {
   const ranked: Severity[] = ['critical', 'high', 'medium', 'low', 'info'];
