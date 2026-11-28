@@ -109,9 +109,10 @@ common(program.command('update').description('Review and apply selected updates'
     if (answer.trim().toLowerCase() !== 'yes') { console.log('Update cancelled.'); return; }
   }
   const results = await client.apply(review);
-  const errors = [...unknown, ...results.filter(result => result.status === 'failed' || result.status === 'rolled_back' || result.status === 'blocked').map(result => `${result.skillId}: ${result.error ?? result.status}`)];
+  const errors = [...unknown, ...results.filter(result => result.interrupted || result.status === 'failed' || result.status === 'rolled_back' || result.status === 'blocked').map(result => `${result.skillId}: ${result.error ?? result.status}`)];
   print('update', { planId: review.planId, results, findings: review.findings }, !!o.json, errors, inventory);
   if (results.some(result => result.status === 'failed' || result.status === 'rolled_back')) process.exitCode = 4;
+  else if (results.some(result => result.interrupted)) process.exitCode = 130;
   else if (results.some(result => result.status === 'blocked')) process.exitCode = 5;
   else if (unknown.length) process.exitCode = 3;
 });

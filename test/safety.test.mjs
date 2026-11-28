@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm, realpath, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, realpath, symlink, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -154,4 +154,31 @@ test('JSON reports separate refused or failed operations from unknown results', 
   assert.equal(blocked.errors[0].code, 'POLICY_BLOCKED');
   await rm(f.configFile);
   assert.equal(JSON.parse(f.run('check', '--all', '--json').stdout).status, 'unknown');
+});
+
+test('a held lock names its path and owner so a stale one can be cleared', async t => {
+  const f = await fixture(t); const lock = path.join(f.stateDir, 'write.lock'); await mkdir(lock, { recursive: true });
+  const finished = spawnSync(process.execPath, ['-e', '']);
+  await writeFile(path.join(lock, 'owner.json'), JSON.stringify({ pid: finished.pid, host: os.hostname(), startedAt: '2026-01-01T00:00:00.000Z' }));
+  const result = f.run('update', '--only', 'one', '--yes');
+  assert.notEqual(result.status, 0); assert.ok(result.stderr.includes(lock), result.stderr); assert.match(result.stderr, /no longer running.*delete that directory/);
+  await rm(lock, { recursive: true });
+  assert.equal(f.run('update', '--only', 'one', '--yes').status, 0);
+  assert.deepEqual((await readdir(path.dirname(f.installed))).filter(name => name.startsWith('.update-skills-lock')), []);
+});
+
+test('a termination signal lets the current update finish and releases the locks', { skip: process.platform === 'win32' }, async t => {
+  const { plan, applyPlanWithBackend } = await import('../dist/index.js');
+  const f = await fixture(t); const second = path.join(f.cwd, '.agents', 'skills', 'two');
+  await write(second, { 'SKILL.md': skill('old', 'two') }); await write(path.join(f.repo, 'two'), { 'SKILL.md': skill('new', 'two') }); f.git('add', '.'); f.git('commit', '-m', 'second');
+  await writeFile(f.configFile, JSON.stringify({ sources: [f.source, { ...f.source, path: '.agents/skills/two', relativePath: 'two', baselineDigest: await digestSkill(second) }] }));
+  const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply(_item, info) {
+    process.kill(process.pid, 'SIGINT'); await new Promise(resolve => setTimeout(resolve, 100));
+    await writeFile(path.join(info.canonicalPath, 'SKILL.md'), skill('new', info.name));
+  } };
+  const listeners = process.listenerCount('SIGINT');
+  const results = await applyPlanWithBackend(await plan(['one', 'two'], f.options), backend, f.options);
+  assert.deepEqual(results.map(result => [result.status, !!result.interrupted]), [['updated', false], ['skipped', true]]);
+  assert.equal(process.listenerCount('SIGINT'), listeners);
+  assert.deepEqual((await readdir(f.stateDir)).filter(name => name.endsWith('.lock')), []);
 });

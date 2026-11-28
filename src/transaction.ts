@@ -14,6 +14,8 @@ export interface UpdateResult {
   afterDigest?: string;
   retainedPath?: string;
   retainedMetadataPaths?: string[];
+  /** Set when a termination signal stopped the session before this update started. */
+  interrupted?: boolean;
   error?: string;
 }
 /** Implementations are trusted code and must limit writes to the given installation. */
@@ -58,6 +60,7 @@ export async function applyPlanWithBackend(input: UpdatePlan, backend: UpdateBac
     // turn an untracked, modified, or newly blocked installation into an update.
     const fresh = await plan(available.map(({ item }) => item.skillId), discovery);
     for (const { item, skill, metadataPaths } of available) {
+      if (release.interrupted()) { results.push({ skillId: item.skillId, status: 'skipped', beforeDigest: item.installedDigest, interrupted: true, error: 'Interrupted before this update started.' }); continue; }
       const checked = fresh.items.find(value => value.skillId === item.skillId);
       if (!checked || checked.decision !== 'selected' || fresh.policyHash !== approved.policyHash || checked.installedDigest !== item.installedDigest || checked.candidateDigest !== item.candidateDigest || checked.source.commit !== item.source.commit || JSON.stringify(checked.source) !== JSON.stringify(item.source)) {
         results.push({ skillId: item.skillId, status: 'blocked', beforeDigest: item.installedDigest, error: 'Installation, policy, or reviewed candidate changed; create a new plan.' }); continue;
