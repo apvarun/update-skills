@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { list, loadConfig, scanText, provenanceFinding, FindingSchema, SourceRefSchema, type ListOptions, type SecurityFinding } from './index.js';
 import { selectSkill } from './diff.js';
 import { defaultCacheDir } from './cache.js';
+import { scannableLines } from './content.js';
 import { resolveCandidate, UnsafeCandidateError, type ResolvedCandidate } from './sources.js';
 
 export const UpdatePlanItemSchema = z.object({ skillId: z.string(), installedDigest: z.string(), candidateDigest: z.string(), resolvedAt: z.iso.datetime().optional(), fromCache: z.boolean().optional(), source: z.lazy(() => SourceRefSchema), decision: z.enum(['selected', 'skipped', 'blocked']), reasons: z.array(z.string()) }).strict();
@@ -37,9 +38,9 @@ export async function scanCandidate(skill: Awaited<ReturnType<typeof list>>[numb
       const old = await fs.readFile(path.join(skill.canonicalPath, ...change.path.split('/')));
       if (hash(old) !== change.beforeDigest) throw new Error('Installation changed during scan');
       if (old.length > 1_000_000) throw new Error('Installed file exceeds scanning limit');
-      for (const line of old.toString('utf8').split(/\r?\n/)) counts.set(line, (counts.get(line) ?? 0) + 1);
+      for (const line of scannableLines(old)) counts.set(line, (counts.get(line) ?? 0) + 1);
     }
-    const lines = bytes.toString('utf8').split(/\r?\n/);
+    const lines = scannableLines(bytes);
     const hosts = (line: string) => [...line.matchAll(/https?:\/\/[^\s'"<>`)]+/gi)].flatMap(match => { try { return [new URL(match[0]).hostname.toLowerCase()]; } catch { return []; } });
     const oldHosts = new Set([...counts.keys()].flatMap(hosts));
     const reported = new Set<string>();

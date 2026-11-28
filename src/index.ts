@@ -7,6 +7,7 @@ import { parseDocument } from 'yaml';
 import { loadConfig, sourceInstallations, sourceForPath } from './config.js';
 import { defaultStateDir, physicalKey, readState, sameProvenance, sourceIdentity } from './state.js';
 import { defaultCacheDir } from './cache.js';
+import { scannableLines } from './content.js';
 
 export const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low', 'info', 'unknown']);
 export type Severity = z.infer<typeof SeveritySchema>;
@@ -220,9 +221,8 @@ const rules = [
   { id: 'SEC009', severity: 'low' as const, title: 'Credential store referenced', pattern: /(?:\.ssh\/(?:id_|config)|\.aws\/credentials|\.npmrc|\.env\b)/i }
 ];
 export function scanText(skillId: string, file: string, bytes: Buffer, introducedByUpdate: boolean | null): SecurityFinding[] {
-  if (bytes.includes(0)) return [];
   const findings: SecurityFinding[] = [];
-  const lines = bytes.toString('utf8').split(/\r?\n/);
+  const lines = scannableLines(bytes);
   for (const [index, line] of lines.entries()) for (const rule of rules) if (rule.pattern.test(line)) findings.push({ id: `${rule.id}:${hash(`${skillId}\0${file}\0${index}`).slice(0, 12)}`, skillId, severity: rule.severity, kind: 'static_rule', title: rule.title, explanation: 'Heuristic match; inspect the referenced line in context. This is not a confirmed vulnerability.', source: 'builtin', confidence: ('confidence' in rule ? rule.confidence : undefined) ?? 'low', introducedByUpdate, evidence: { file, line: index + 1, ruleId: rule.id } });
   return findings;
 }
