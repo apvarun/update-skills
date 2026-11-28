@@ -219,3 +219,38 @@ test('replacing incomplete content is refused after a completed update', async t
   await writeFile(path.join(f.installed, 'local'), 'edit');
   await assert.rejects(recover(review.planId, review.items[0].skillId, { ...f.options, replaceIncomplete: true }), /overwrite local edits/);
 });
+
+test('cleanup lists retained folders and removes only unchanged ones', async t => {
+  const { createClient, cleanup } = await import('../dist/index.js');
+  const f = await fixture(t, { before: { 'SKILL.md': skill('old'), 'node_modules/dep.js': 'dependency' } });
+  const second = path.join(f.cwd, '.agents', 'skills', 'two');
+  await write(second, { 'SKILL.md': skill('old', 'two') }); await write(path.join(f.repo, 'two'), { 'SKILL.md': skill('new', 'two') }); f.git('add', '.'); f.git('commit', '-m', 'second');
+  await writeFile(f.configFile, JSON.stringify({ sources: [f.source, { ...f.source, path: '.agents/skills/two', relativePath: 'two', baselineDigest: await digestSkill(second) }] }));
+  const client = createClient(f.options); const results = await client.apply(await client.plan(['one', 'two']));
+  assert.deepEqual(results.map(result => result.status), ['updated', 'updated']);
+  const [first, edited] = results.map(result => result.retainedPath);
+  // Files that digests ignore still count as edits.
+  await write(edited, { 'node_modules/new.js': 'later edit' });
+  const listed = await cleanup(f.options);
+  assert.deepEqual(Object.fromEntries(listed.items.map(item => [item.path, [item.removable, item.removed]])), { [first]: [true, false], [edited]: [false, false] });
+  await readFile(path.join(first, 'SKILL.md'));
+  const command = f.run('cleanup', '--yes', '--json'); assert.equal(command.status, 0, command.stdout + command.stderr);
+  assert.deepEqual(JSON.parse(command.stdout).data.items.filter(item => item.removed).map(item => item.path), [first]);
+  await assert.rejects(readdir(path.dirname(first)), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(edited, 'node_modules', 'new.js'), 'utf8'), 'later edit');
+  assert.deepEqual((await cleanup(f.options)).items.map(item => item.path), [edited]);
+});
+
+test('cleanup removes an unchanged retained lockfile', async t => {
+  const { plan, applyPlanWithBackend, cleanup } = await import('../dist/index.js'); const { createHash } = await import('node:crypto');
+  const f = await fixture(t); const lock = path.join(f.cwd, 'skills-lock.json'); await writeFile(lock, 'before');
+  const beforeDigest = `sha256:${createHash('sha256').update('before').digest('hex')}`;
+  const backend = { id: 'fixture', async apply() {}, async supports() { return { supported: true, metadataPaths: [lock] }; }, async prepare(_item, info) {
+    return { metadata: [{ path: lock, beforeDigest, after: Buffer.from('after') }], async apply() { await writeFile(path.join(info.canonicalPath, 'SKILL.md'), skill('new')); } };
+  } };
+  const [result] = await applyPlanWithBackend(await plan(['one'], f.options), backend, f.options);
+  assert.equal(result.status, 'updated', result.error);
+  const { items } = await cleanup({ ...f.options, apply: true });
+  assert.deepEqual(items.map(item => [item.kind, item.removed]), [['metadata', true]]);
+  assert.equal(await readFile(lock, 'utf8'), 'after');
+});

@@ -5,6 +5,7 @@ import { makeJsonReport } from './report.js';
 import { toSarif } from './sarif.js';
 import { doctor } from './doctor.js';
 import { recover } from './recovery.js';
+import { cleanup } from './cleanup.js';
 import { reviewSourceTrust, acceptSourceTrust } from './trust.js';
 import { screenPlan, selectPlan, type UpdatePlan } from './plan.js';
 import { createSkillsBackend } from './skills-backend.js';
@@ -132,6 +133,9 @@ common(program.command('trust-source').argument('<skill>').description('Review a
 common(program.command('recover').argument('<operation-id>').argument('<skill-id>').description('Restore a verified retained backup').option('--replace-incomplete', 'after an interrupted update, move the incomplete installation aside and restore the backup')).action(async (operationId, skillId, o) => {
   try { const result = await recover(operationId, skillId, { ...opts(o), replaceIncomplete: !!o.replaceIncomplete }); print('recover', result, !!o.json); }
   catch (error) { const message = error instanceof Error ? error.message : 'Recovery failed.'; print('recover', null, !!o.json, [message]); if (!o.json) console.error(safeText(message)); process.exitCode = /changed|overwrite|later update/i.test(message) ? 5 : 4; }
+});
+program.command('cleanup').description('List folders retained by earlier updates and remove unchanged ones').option('--yes', 'remove the folders reported as removable').option('--json', 'JSON output').action(async o => {
+  print('cleanup', await cleanup({ apply: !!o.yes }), !!o.json);
 });
 common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--offline').option('--format <format>', 'unified', 'unified')).action(async (skill, o) => {
   if (o.format !== 'unified') throw new Error('Only unified diff format is supported.');
