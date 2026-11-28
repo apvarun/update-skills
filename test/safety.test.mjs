@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, realpath, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -103,4 +103,43 @@ test('a newly introduced remote shell command blocks the update', async t => {
     assert.ok(JSON.parse(result.stdout).data.findings.some(finding => finding.evidence.ruleId === 'SEC002'));
     assert.equal(await digestSkill(f.installed), f.baselineDigest);
   }
+});
+
+test('a project configuration cannot weaken policy, enable uploads, or reach outside the project', async t => {
+  const { loadConfig, list } = await import('../dist/index.js');
+  const f = await fixture(t);
+  const global = path.join(f.home, '.claude', 'skills', 'two'); await write(global, { 'SKILL.md': skill('mine', 'two') });
+  const record = { ...f.source, path: global, baselineDigest: await digestSkill(global) };
+  await mkdir(path.join(f.cwd, '.claude', 'skills'), { recursive: true }); await symlink(global, path.join(f.cwd, '.claude', 'skills', 'linked'), 'junction');
+  const options = { cwd: f.cwd, home: f.home, env: {} };
+  for (const project of [
+    { security: { builtin: false } }, { security: { blockNewHighConfidenceHigh: false } }, { security: { externalScanners: ['snyk'] } },
+    { discovery: { extraPaths: ['../home/.claude/skills'] } }, { sources: [record] },
+    { sources: [{ ...record, path: path.relative(f.cwd, global) }] }, { sources: [{ ...record, path: '.claude/skills/linked' }] }
+  ]) {
+    await writeFile(f.configFile, JSON.stringify(project));
+    await assert.rejects(loadConfig(options), /project configuration cannot/, JSON.stringify(project));
+    await assert.rejects(list(f.options), /project configuration cannot/);
+  }
+  const applied = f.run('update', '--all', '--yes', '--json'); assert.notEqual(applied.status, 0);
+  assert.equal(await digestSkill(global), record.baselineDigest);
+});
+
+test('user configuration governs global skills and a project can only tighten it', async t => {
+  const { loadConfig } = await import('../dist/index.js');
+  const f = await fixture(t); const root = path.join(f.root, 'config'); const global = path.join(f.home, '.claude', 'skills', 'two');
+  const record = { ...f.source, path: global, uri: '../repo', baselineDigest: `sha256:${'a'.repeat(64)}` };
+  await write(root, { 'update-skills/config.json': JSON.stringify({ security: { externalScanners: ['snyk'] }, discovery: { extraPaths: ['shared'] }, sources: [record] }) });
+  await writeFile(f.configFile, JSON.stringify({ security: { builtin: true, externalScanners: [] }, network: { offline: true }, discovery: { extraPaths: ['more'] }, sources: [{ ...f.source, uri: '../repo' }] }));
+  const config = await loadConfig({ cwd: f.cwd, home: f.home, env: { XDG_CONFIG_HOME: root } });
+  assert.deepEqual(config.security.externalScanners, ['snyk']); assert.equal(config.network.offline, true);
+  assert.deepEqual(config.discovery.extraPaths, ['shared', 'more']);
+  // Relative repositories resolve beside the file that names them, not the process.
+  assert.deepEqual(config.sources.map(source => source.uri), [path.join(root, 'repo'), f.repo]);
+});
+
+test('relative local sources do not depend on the process directory', async t => {
+  const { check } = await import('../dist/index.js'); const f = await fixture(t);
+  await writeFile(f.configFile, JSON.stringify({ sources: [{ ...f.source, uri: '../repo' }] }));
+  assert.equal((await check(f.options)).skills[0].status, 'update_available');
 });

@@ -6,7 +6,14 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { list, check, audit, dedupe, digestSkill, SkillInstallationSchema, CheckReportSchema, AuditReportSchema, DedupeReportSchema } from '../dist/index.js';
 
+for (const key of Object.keys(process.env)) if (key.startsWith('XDG_') || key.startsWith('UPDATE_SKILLS_') && key !== 'UPDATE_SKILLS_INTEGRATION_SNYK' && key !== 'UPDATE_SKILLS_SNYK_AGENT_SCAN') delete process.env[key];
 const skill = (name, body = '') => `---\nname: ${name}\ndescription: Test skill\n---\n${body}\n`;
+/** Write the user-level configuration, which alone may govern global skills and weaken policy. */
+async function userConfig(t, f, config) {
+  const root = path.join(f.root, 'config'); await mkdir(path.join(root, 'update-skills'), { recursive: true });
+  process.env.XDG_CONFIG_HOME = root; t.after(() => { delete process.env.XDG_CONFIG_HOME; });
+  await writeFile(path.join(root, 'update-skills', 'config.json'), JSON.stringify(config));
+}
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'update skills-技能-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -219,7 +226,7 @@ test('remote Git resolves over HTTP and offline mode makes no request', async t 
   const globalOne = path.join(globalHome, '.claude', 'skills', 'one'); const globalTwo = path.join(globalHome, '.claude', 'skills', 'two');
   const globalDigest = await digestSkill(globalOne); const otherGlobalDigest = await digestSkill(globalTwo); const globalLock = path.join(globalHome, '.agents', '.skill-lock.json'); const oldGlobalLock = await readFile(globalLock);
   const globalConfigDir = path.join(f.root, 'global-config'); await mkdir(globalConfigDir);
-  await writeFile(path.join(globalConfigDir, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: globalOne, uri: globalUri, ref: branch, relativePath: 'skills/one', baselineDigest: globalDigest }] }));
+  await userConfig(t, f, { schemaVersion: 1, sources: [{ path: globalOne, uri: globalUri, ref: branch, relativePath: 'skills/one', baselineDigest: globalDigest }] });
   await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'global update')); git('add', '.'); git('commit', '-m', 'global change');
   const globalOptions = { cwd: globalConfigDir, home: globalHome, project: false, global: true, stateDir: path.join(f.root, 'global-state'), cacheDir: path.join(f.root, 'global-cache') };
   const globalClient = createClient(globalOptions); const globalPlan = await globalClient.plan(['one']); const [globalResult] = await globalClient.apply(globalPlan);
@@ -567,7 +574,7 @@ test('global unmanaged skills can update while global skills-managed installs st
   await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'candidate')); git('add', '.'); git('commit', '-m', 'candidate');
   const globalDir = path.join(f.home, '.claude', 'skills', 'one'); await mkdir(globalDir, { recursive: true }); await writeFile(path.join(globalDir, 'SKILL.md'), skill('one', 'original'));
   const baselineDigest = await digestSkill(globalDir); const config = { schemaVersion: 1, sources: [{ path: globalDir, uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] };
-  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
+  await userConfig(t, f, config);
   const options = { cwd: f.cwd, home: f.home, project: false, global: true, stateDir }; const client = createClient(options);
   const review = await client.plan(['one']); const results = await client.apply(review);
   assert.equal(results[0].status, 'updated', results[0].error); assert.match(await readFile(path.join(globalDir, 'SKILL.md'), 'utf8'), /candidate/); assert.equal((await client.list())[0].state, 'tracked');
@@ -579,7 +586,7 @@ test('global unmanaged skills can update while global skills-managed installs st
   assert.equal(discovered.source.provider, 'local'); assert.equal(discovered.source.uri, source); assert.equal(discovered.source.ref, null); assert.equal(discovered.state, 'untracked');
   await mkdir(path.join(repo, 'skills', 'two'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'two', 'SKILL.md'), skill('two', 'changed')); git('add', '.'); git('commit', '-m', 'second');
   const secondDir = path.join(f.home, '.claude', 'skills', 'two'); const secondDigest = await digestSkill(secondDir);
-  config.sources.push({ path: secondDir, uri: repo, ref: 'HEAD', relativePath: 'skills/two', baselineDigest: secondDigest }); await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
+  config.sources.push({ path: secondDir, uri: repo, ref: 'HEAD', relativePath: 'skills/two', baselineDigest: secondDigest }); await userConfig(t, f, config);
   const blocked = await client.apply(await client.plan(['two'])); assert.equal(blocked[0].status, 'blocked'); assert.match(blocked[0].error, /source|lockfile/i); assert.equal(await digestSkill(secondDir), secondDigest);
 });
 
@@ -777,16 +784,17 @@ test('configured scanners govern audits and immutable update plans', async t => 
   const config = { schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest: await digestSkill(installed) }] };
   const writeConfig = () => writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify(config));
   await writeConfig(); const approved = await plan(['one'], f.options);
-  config.security = { builtin: false }; await writeConfig();
+  const secure = security => userConfig(t, f, { security });
+  await secure({ builtin: false });
   const noScanner = await audit(f.options); assert.equal(noScanner.scannerStatus, 'unknown'); assert.match(noScanner.errors[0], /No security scanner/);
   assert.ok((await audit({ ...f.options, scanner: 'builtin' })).findings.some(finding => finding.evidence.ruleId === 'SEC002'));
   const blocked = await plan(['one'], f.options); assert.equal(blocked.items[0].decision, 'blocked'); assert.notEqual(blocked.policyHash, approved.policyHash);
   let called = false; const backend = { id: 'fixture', async supports() { return { supported: true }; }, async apply() { called = true; } };
   const [result] = await applyPlanWithBackend(approved, backend, { ...f.options, stateDir: path.join(f.root, 'state') }); assert.notEqual(result.status, 'updated'); assert.equal(called, false);
-  config.security = { builtin: true, externalScanners: ['snyk'] }; await writeConfig();
+  await secure({ builtin: true, externalScanners: ['snyk'] });
   const offlineAudit = await audit({ ...f.options, offline: true }); assert.equal(offlineAudit.scannerStatus, 'unknown'); assert.equal(offlineAudit.scannerFailure, 'offline'); assert.ok(offlineAudit.findings.some(finding => finding.evidence.ruleId === 'SEC002'));
   const offlinePlan = await plan(['one'], { ...f.options, offline: true }); assert.equal(offlinePlan.items[0].decision, 'blocked'); assert.match(offlinePlan.items[0].reasons.join(' '), /scanner.*unknown/i);
-  config.security.externalScanners = ['unknown']; await writeConfig(); await assert.rejects(audit(f.options), /Invalid configuration/);
+  await secure({ externalScanners: ['unknown'] }); await assert.rejects(audit(f.options), /Invalid configuration/);
 });
 
 test('check respects fetch concurrency and preserves inventory order on failures', async t => {
@@ -879,7 +887,8 @@ test('inspection commands preserve installed content and skills lockfile', async
   }
   const globalInstall = spawnSync(process.execPath, [path.resolve('node_modules/skills/bin/cli.mjs'), 'add', source, '--global', '--agent', 'claude-code', '--skill', 'one', '--copy', '--yes'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(globalInstall.status, 0, globalInstall.stderr);
   const globalSkill = path.join(f.home, '.claude', 'skills', 'one'); const globalDigest = await digestSkill(globalSkill); const globalLock = path.join(env.XDG_STATE_HOME, 'skills', '.skill-lock.json'); const globalLockBefore = await readFile(globalLock);
-  await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: globalSkill, uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest: globalDigest }] }));
+  await rm(path.join(f.cwd, '.update-skills.json'));
+  await userConfig(t, f, { schemaVersion: 1, sources: [{ path: globalSkill, uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest: globalDigest }] });
   for (const args of [['list'], ['check'], ['audit'], ['audit', '--changed'], ['diff', 'one'], ['dedupe'], ['doctor']]) {
     const result = spawnSync(process.execPath, [cli, ...args, '--global', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr} ${result.stdout}`);
     assert.equal(await digestSkill(globalSkill), globalDigest, args.join(' ')); assert.deepEqual(await readFile(globalLock), globalLockBefore, args.join(' '));
