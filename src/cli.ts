@@ -129,8 +129,8 @@ common(program.command('trust-source').argument('<skill>').description('Review a
   }
   const result = await acceptSourceTrust(review, opts(o)); print('trust-source', result, !!o.json);
 });
-common(program.command('recover').argument('<operation-id>').argument('<skill-id>').description('Restore a verified retained backup')).action(async (operationId, skillId, o) => {
-  try { const result = await recover(operationId, skillId, opts(o)); print('recover', result, !!o.json); }
+common(program.command('recover').argument('<operation-id>').argument('<skill-id>').description('Restore a verified retained backup').option('--replace-incomplete', 'after an interrupted update, move the incomplete installation aside and restore the backup')).action(async (operationId, skillId, o) => {
+  try { const result = await recover(operationId, skillId, { ...opts(o), replaceIncomplete: !!o.replaceIncomplete }); print('recover', result, !!o.json); }
   catch (error) { const message = error instanceof Error ? error.message : 'Recovery failed.'; print('recover', null, !!o.json, [message]); if (!o.json) console.error(safeText(message)); process.exitCode = /changed|overwrite|later update/i.test(message) ? 5 : 4; }
 });
 common(program.command('diff').argument('<skill>').description('Show candidate changes').option('--stat').option('--offline').option('--format <format>', 'unified', 'unified')).action(async (skill, o) => {

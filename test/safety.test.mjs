@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm, realpath, symlink, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, realpath, symlink, readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -181,4 +181,41 @@ test('a termination signal lets the current update finish and releases the locks
   assert.deepEqual(results.map(result => [result.status, !!result.interrupted]), [['updated', false], ['skipped', true]]);
   assert.equal(process.listenerCount('SIGINT'), listeners);
   assert.deepEqual((await readdir(f.stateDir)).filter(name => name.endsWith('.lock')), []);
+});
+
+/** Apply a real update, then rewrite history as if the process had died midway. */
+async function interrupted(t) {
+  const { createClient, doctor } = await import('../dist/index.js');
+  const f = await fixture(t, { before: { 'SKILL.md': skill('old'), 'notes.txt': 'keep' }, after: { 'SKILL.md': skill('new') } });
+  const client = createClient(f.options); const review = await client.plan(['one']); const [result] = await client.apply(review);
+  assert.equal(result.status, 'updated', result.error);
+  const log = path.join(f.stateDir, 'operations.jsonl'); await writeFile(log, `${(await readFile(log, 'utf8')).split('\n')[0]}\n`);
+  await rm(path.join(f.stateDir, 'baselines.json'));
+  const { operationId, skillId } = JSON.parse(await readFile(log, 'utf8'));
+  assert.match((await doctor(f.options)).errors.join('\n'), new RegExp(`recover ${operationId} ${skillId}`));
+  return { ...f, operationId, skillId, doctor: () => doctor(f.options) };
+}
+
+test('recovery restores an installation that an interrupted update left missing', async t => {
+  const { recover } = await import('../dist/index.js'); const f = await interrupted(t);
+  await rm(f.installed, { recursive: true });
+  const result = await recover(f.operationId, f.skillId, f.options);
+  assert.equal(result.status, 'recovered'); assert.equal(result.retainedPath, undefined);
+  assert.equal(await digestSkill(f.installed), f.baselineDigest); assert.deepEqual((await f.doctor()).unfinishedUpdates, []);
+});
+
+test('recovery replaces a partial installation only when asked and retains it', async t => {
+  const { recover } = await import('../dist/index.js'); const f = await interrupted(t);
+  await writeFile(path.join(f.installed, 'SKILL.md'), '---\n');
+  await assert.rejects(recover(f.operationId, f.skillId, f.options), /--replace-incomplete/);
+  const result = await recover(f.operationId, f.skillId, { ...f.options, replaceIncomplete: true });
+  assert.equal(await digestSkill(f.installed), f.baselineDigest);
+  assert.equal(await readFile(path.join(result.retainedPath, 'SKILL.md'), 'utf8'), '---\n');
+});
+
+test('replacing incomplete content is refused after a completed update', async t => {
+  const { createClient, recover } = await import('../dist/index.js'); const f = await fixture(t);
+  const client = createClient(f.options); const review = await client.plan(['one']); await client.apply(review);
+  await writeFile(path.join(f.installed, 'local'), 'edit');
+  await assert.rejects(recover(review.planId, review.items[0].skillId, { ...f.options, replaceIncomplete: true }), /overwrite local edits/);
 });

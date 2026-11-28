@@ -71,6 +71,14 @@ export async function appendOperation(root: string, event: OperationEvent): Prom
 }
 
 const EventSchema = z.object({ schemaVersion: z.literal(1), operationId: z.uuid(), skillId: z.string().regex(/^skill:[a-f0-9]{24}$/), timestamp: z.iso.datetime(), phase: z.enum(['started', 'updated', 'rolled_back', 'failed', 'recovered', 'source_trust_started', 'source_trusted']), canonicalPath: z.string(), backupPath: z.string(), beforeDigest: Digest, candidateDigest: Digest, previousProvenanceDigest: Digest.optional(), provenanceDigest: Digest.optional(), retainedPath: z.string().optional(), displacedPath: z.string().optional(), retainedMetadataPaths: z.array(z.string()).optional(), metadata: z.array(z.object({ path: z.string(), backupPath: z.string(), beforeDigest: Digest, afterDigest: Digest, mode: z.number().int().min(0).max(0o777) }).strict()).optional() }).strict();
+/** Updates that never recorded a final outcome and may need recovery. */
+export async function unfinishedUpdates(root: string): Promise<OperationEvent[]> {
+  let events: OperationEvent[];
+  try { events = await readOperations(root); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  const latest = new Map(events.filter(event => event.phase === 'started').map(event => [event.skillId, event]));
+  return [...latest.values()].filter(start => !events.some(event => event.operationId === start.operationId && event.skillId === start.skillId && ['updated', 'rolled_back', 'recovered'].includes(event.phase)));
+}
 export async function readOperations(root: string): Promise<OperationEvent[]> {
   const file = path.join(root, 'operations.jsonl');
   const stat = await fs.stat(file); if (stat.size > 10_000_000) throw new Error('Operation log exceeds the recovery limit.');

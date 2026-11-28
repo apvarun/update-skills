@@ -304,7 +304,7 @@ export type { JsonReport } from './report.js';
 export { doctor } from './doctor.js';
 export type { DoctorReport } from './doctor.js';
 export { recover } from './recovery.js';
-export type { RecoveryResult } from './recovery.js';
+export type { RecoveryResult, RecoveryOptions } from './recovery.js';
 
 export { similarityTokens, weightedJaccard, findSimilar } from './similarity.js';
 export type { SimilarityMatch } from './similarity.js';

@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { loadConfig } from './config.js';
 import { probeSkillsBackend } from './skills-backend.js';
+import { defaultStateDir, unfinishedUpdates } from './state.js';
 import type { ListOptions } from './index.js';
 
 const exec = promisify(execFile);
@@ -14,6 +15,7 @@ export interface DoctorReport {
   backend: { version: string | null; supported: boolean };
   scanners: { builtin: 'available'; snyk: 'available' | 'unavailable'; snykVersion: string | null };
   paths: { path: string; scope: 'project' | 'global' | 'custom'; status: 'writable' | 'not_writable' | 'missing' | 'broken_symlink' | 'not_directory' | 'unknown'; resolvedPath: string | null }[];
+  unfinishedUpdates: { operationId: string; skillId: string; canonicalPath: string }[];
   errors: string[];
 }
 export async function doctor(options: ListOptions = {}): Promise<DoctorReport> {
@@ -53,6 +55,9 @@ export async function doctor(options: ListOptions = {}): Promise<DoctorReport> {
   // Doctor discovers the optional scanner without invoking it; scanning remains opt-in.
   const [gitVersion, snykAvailable, backend] = await Promise.all([runVersion('git'), findSnyk(), probeSkillsBackend().then(result => result.version).catch(() => null)]);
   const parts = process.versions.node.split('.').map(Number); const supported = (parts[0] ?? 0) > 22 || ((parts[0] ?? 0) === 22 && ((parts[1] ?? 0) > 20 || ((parts[1] ?? 0) === 20 && (parts[2] ?? 0) >= 0)));
-  const errors = [!supported ? 'Node.js 22.20.0 or newer is required.' : null, !gitVersion ? 'Git is unavailable.' : null, !backend ? 'Pinned skills backend is unavailable or incompatible.' : null, ...paths.filter(item => ['not_writable', 'broken_symlink', 'not_directory', 'unknown'].includes(item.status)).map(item => `Discovery path ${item.path}: ${item.status}.`)].filter((item): item is string => item !== null);
-  return { node: { version: process.version, supported }, git: { version: gitVersion, available: !!gitVersion }, backend: { version: backend, supported: !!backend }, scanners: { builtin: 'available', snyk: snykAvailable ? 'available' : 'unavailable', snykVersion: null }, paths, errors };
+  let unfinished: DoctorReport['unfinishedUpdates'] = []; let logError: string | null = null;
+  try { unfinished = (await unfinishedUpdates(path.resolve(options.stateDir ?? defaultStateDir(home)))).map(({ operationId, skillId, canonicalPath }) => ({ operationId, skillId, canonicalPath })); }
+  catch (error) { logError = error instanceof Error ? error.message : 'Operation log could not be read.'; }
+  const errors = [logError, ...unfinished.map(item => `An update of ${item.canonicalPath} did not finish. Run: update-skills recover ${item.operationId} ${item.skillId}`), !supported ? 'Node.js 22.20.0 or newer is required.' : null, !gitVersion ? 'Git is unavailable.' : null, !backend ? 'Pinned skills backend is unavailable or incompatible.' : null, ...paths.filter(item => ['not_writable', 'broken_symlink', 'not_directory', 'unknown'].includes(item.status)).map(item => `Discovery path ${item.path}: ${item.status}.`)].filter((item): item is string => item !== null);
+  return { node: { version: process.version, supported }, git: { version: gitVersion, available: !!gitVersion }, backend: { version: backend, supported: !!backend }, scanners: { builtin: 'available', snyk: snykAvailable ? 'available' : 'unavailable', snykVersion: null }, paths, unfinishedUpdates: unfinished, errors };
 }

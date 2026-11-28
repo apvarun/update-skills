@@ -117,10 +117,9 @@ export async function loadConfig(options: { cwd?: string; home?: string; env?: N
 export async function sourceInstallations(config: Config, cwd: string): Promise<Map<string, SourceConfig[]>> {
   const byPath = new Map<string, SourceConfig[]>();
   for (const source of config.sources ?? []) {
-    try {
-      const canonical = await fs.realpath(path.resolve(cwd, source.path));
-      byPath.set(canonical, [...(byPath.get(canonical) ?? []), source]);
-    } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
+    // Missing installations keep their record so that they can still be recovered.
+    const canonical = await canonicalPath(path.resolve(cwd, source.path));
+    byPath.set(canonical, [...(byPath.get(canonical) ?? []), source]);
   }
   return byPath;
 }
