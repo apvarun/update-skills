@@ -59,8 +59,8 @@ common(program.command('doctor').description('Check local prerequisites')).actio
 common(program.command('update').description('Review and apply selected updates').option('--only <names>').option('--all').option('--yes').option('--dry-run').option('--offline')).action(async o => {
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !o.json;
   if (o.only && o.all) throw new Error('Choose either --only or --all.');
-  if (!interactive && !o.only && !(o.all && o.yes)) {
-    const errors = ['Non-interactive updates require --only or --all --yes.'];
+  if (!interactive && (!(o.only || o.all) || !(o.yes || o.dryRun))) {
+    const errors = ['Non-interactive updates require --only or --all, plus --yes to apply.'];
     print('update', { results: [] }, !!o.json, errors); if (!o.json) console.error(errors[0]); process.exitCode = 2; return;
   }
   const discovery = opts(o); const inventory = await list(discovery); const checked = await check(discovery); const client = createClient(discovery); const backend = createSkillsBackend(discovery);
@@ -69,7 +69,6 @@ common(program.command('update').description('Review and apply selected updates'
     ids = o.only.split(',').map((name: string) => name.trim()).filter(Boolean);
     if (!ids.length) throw new Error('--only requires at least one skill name or ID.');
   } else if (o.all) {
-    if (!o.yes && !interactive) throw new Error('--all requires --yes in non-interactive mode.');
     ids = checked.skills.filter(skill => skill.status === 'update_available').map(skill => skill.skillId);
   } else {
     const available = inventory.filter(skill => checked.skills.some(candidate => candidate.skillId === skill.id && candidate.status === 'update_available'));
@@ -111,7 +110,7 @@ common(program.command('update').description('Review and apply selected updates'
   }
   const results = await client.apply(review);
   const errors = [...unknown, ...results.filter(result => result.status === 'failed' || result.status === 'rolled_back' || result.status === 'blocked').map(result => `${result.skillId}: ${result.error ?? result.status}`)];
-  print('update', { planId: review.planId, results }, !!o.json, errors, inventory);
+  print('update', { planId: review.planId, results, findings: review.findings }, !!o.json, errors, inventory);
   if (results.some(result => result.status === 'failed' || result.status === 'rolled_back')) process.exitCode = 4;
   else if (results.some(result => result.status === 'blocked')) process.exitCode = 5;
   else if (unknown.length) process.exitCode = 3;
