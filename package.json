@@ -2,6 +2,9 @@
   "name": "update-skills",
   "version": "0.1.0",
   "description": "Review and audit installed agent skills",
+  "license": "MIT",
+  "author": "Varun A P",
+  "keywords": ["agent-skills", "skills", "cli", "audit"],
   "type": "module",
   "engines": {
     "node": ">=22.20.0"
