@@ -5,6 +5,14 @@
   "license": "MIT",
   "author": "Varun A P",
   "keywords": ["agent-skills", "skills", "cli", "audit"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/apvarun/update-skills.git"
+  },
+  "homepage": "https://github.com/apvarun/update-skills#readme",
+  "bugs": {
+    "url": "https://github.com/apvarun/update-skills/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.20.0"
