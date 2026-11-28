@@ -5,6 +5,8 @@ import { createTwoFilesPatch } from 'diff';
 import { list, loadConfig, type ListOptions, type SkillInstallation } from './index.js';
 import { defaultCacheDir } from './cache.js';
 import { resolveCandidate, type FileChange } from './sources.js';
+import { redactText } from './report.js';
+import { isBinaryContent } from './content.js';
 
 export interface SkillDiff { skillId: string; name: string; commit: string; candidateDigest: string; resolvedAt: string; fromCache: boolean; changes: FileChange[]; patch: string; truncated: boolean }
 
@@ -18,11 +20,6 @@ export function selectSkill(skills: SkillInstallation[], idOrName: string): Skil
   return matches[0]!;
 }
 
-// Keep common token and assignment forms out of rendered patches and JSON.
-function redact(text: string): string {
-  return text.replace(/\b(gh[pousr]_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, '[REDACTED]')
-    .replace(/((?:api[_-]?key|secret|password|token)\s*[:=]\s*["']?)[^\s"']+/gi, '$1[REDACTED]');
-}
 const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const maxFileBytes = 256_000;
 const maxPatchBytes = 1_000_000;
@@ -44,13 +41,14 @@ export async function diffSkill(idOrName: string, options: ListOptions & { stat?
       before = await fs.readFile(path.join(skill.canonicalPath, ...change.path.split('/')));
       if (digest(before) !== change.beforeDigest) throw new Error('Installed content changed during diff; retry the review.');
     }
-    const binary = before.includes(0) || after.includes(0);
+    const binary = isBinaryContent(change.path, before) || isBinaryContent(change.path, after);
     changes.push({ ...change, isBinary: binary });
     if (stat || total > maxPatchBytes) continue;
     if (change.beforeExecutable !== change.afterExecutable) patches.push(`Executable mode: ${change.path} ${change.beforeExecutable ? 'executable' : 'non-executable'} → ${change.afterExecutable ? 'executable' : 'non-executable'}\n`);
     if (binary) { patches.push(`Binary files differ: ${change.path}\n`); continue; }
     if (before.length > maxFileBytes || after.length > maxFileBytes) { patches.push(`Diff omitted (file too large): ${change.path}\n`); truncated = true; continue; }
-    const patch = createTwoFilesPatch(`a/${change.path}`, `b/${change.path}`, redact(before.toString('utf8')), redact(after.toString('utf8')), '', '', { context: 3 });
+    // Compare the real content, then redact the output: changed lines must stay marked as changed.
+    const patch = redactText(createTwoFilesPatch(`a/${change.path}`, `b/${change.path}`, before.toString('utf8'), after.toString('utf8'), '', '', { context: 3 }));
     const length = Buffer.byteLength(patch);
     if (total + length > maxPatchBytes) { patches.push('Further diffs omitted (output limit).\n'); truncated = true; total = maxPatchBytes + 1; continue; }
     patches.push(patch); total += length;

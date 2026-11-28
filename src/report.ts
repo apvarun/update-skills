@@ -16,9 +16,12 @@ interface Candidate { skillId: string; status: 'update_available' | 'up_to_date'
 interface Finding { skillId: string; severity: Severity }
 interface Detail { skillId: string; decision?: 'selected' | 'blocked' | 'skipped'; status?: string }
 
+const knownToken = /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b/g;
+// Only a literal-looking value is hidden. Spaces, URLs and shell syntax end the
+// match, and `name= command` is not matched, so redaction cannot conceal a command.
+const assignedSecret = /((?:api[_-]?key|secret|password|token)["']?(?::[ \t]*["']?|[ \t]*=(?:[ \t]*["'])?))[A-Za-z0-9_+/=.-]{8,}/gi;
 export function redactText(text: string): string {
-  return text.replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b/g, '[REDACTED]')
-    .replace(/((?:api[_-]?key|secret|password|token)\s*[:=]\s*["']?)[^\s"']+/gi, '$1[REDACTED]');
+  return text.replace(knownToken, '[REDACTED]').replace(assignedSecret, '$1[REDACTED]');
 }
 function clean(value: unknown): unknown {
   if (typeof value === 'string') return redactText(value);

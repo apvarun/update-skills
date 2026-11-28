@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { manifest, parseSkillMetadata, type SkillInstallation } from './index.js';
 import { defaultCacheDir, readCandidateCache, writeCandidateCache } from './cache.js';
+import { isBinaryContent } from './content.js';
 
 const exec = promisify(execFile);
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -72,7 +73,7 @@ export async function resolveLocalGit(skill: SkillInstallation, timeout = 15000,
     const prior = installed.get(name); const before = prior?.digest; const data = files.get(name); const after = data ? sha(data) : undefined;
     const afterExecutable = data ? executableFiles.includes(name) : undefined;
     if (before === after && prior?.executable === afterExecutable) continue;
-    changedFiles.push({ path: name, type: before ? after ? 'modified' : 'deleted' : 'added', ...(before ? { beforeDigest: before, beforeExecutable: prior?.executable } : {}), ...(after ? { afterDigest: after, afterExecutable } : {}), isBinary: data?.includes(0) ?? false });
+    changedFiles.push({ path: name, type: before ? after ? 'modified' : 'deleted' : 'added', ...(before ? { beforeDigest: before, beforeExecutable: prior?.executable } : {}), ...(after ? { afterDigest: after, afterExecutable } : {}), isBinary: data ? isBinaryContent(name, data) : false });
   }
   return { skillId: skill.id, commit, candidateDigest, changedFiles, files, executableFiles, resolvedAt: new Date().toISOString(), fromCache: false };
 }
