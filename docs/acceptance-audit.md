@@ -1,6 +1,6 @@
 # V1 acceptance audit
 
-Evidence below refers to named tests in `test/core.test.mjs`. A passing test covers the stated fixture, not every possible environment. On macOS, the suite passed on Node 22.20.0 and 24.22.3 with the optional real Snyk fixture skipped. The pinned Snyk 0.5.17 fixture separately passed on macOS against a local mock service. Linux and Windows matrix results are not available: this checkout has no Git remote and the local Docker daemon is unavailable.
+Evidence below refers to named tests in `test/core.test.mjs`. A passing test covers the stated fixture, not every possible environment. Regressions for untrusted configuration and content, unattended updates, interruption, recovery, and cleanup are in `test/safety.test.mjs`. On macOS, the suite passed on Node 22.20.0 and 24.22.3 with the optional real Snyk fixture skipped. The pinned Snyk 0.5.17 fixture separately passed on macOS against a local mock service. Linux and Windows matrix results are not available: this checkout has no Git remote and the local Docker daemon is unavailable.
 
 | Criterion | Evidence | Status |
 | --- | --- | --- |
